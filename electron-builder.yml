@@ -1,0 +1,38 @@
+appId: com.voxly.app
+productName: Voxly
+directories:
+  output: release
+files:
+  - out/**
+  - node_modules/**
+  - package.json
+  - "!**/*.map"
+  - "!**/.env*"
+  - "!**/*.db"
+  - "!**/*.sqlite"
+  - "!**/*.sqlite3"
+  - "!scripts/**"
+  - "!docs/**"
+  - "!tests/**"
+  - "!**/{test,tests,__tests__}/**"
+asar: true
+asarUnpack:
+  - "**/*.node"
+npmRebuild: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: Voxly-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Voxly
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  deleteAppDataOnUninstall: false

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f7fb" />
+    <script>
+      try {
+        const route = location.hash.split("?")[1] ?? "";
+        const mode = new URLSearchParams(route).get("voxlyTheme") ?? localStorage.getItem("voxly.theme.v1");
+        const theme = mode === "dark"
+          ? "dark"
+          : mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      } catch (error) {
+        console.error("Could not apply Voxly's cached theme before startup.", error);
+      }
+    </script>
+    <title>Voxly — your voice workspace</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

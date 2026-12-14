@@ -1,0 +1,51 @@
+{
+  "name": "voxly",
+  "version": "0.1.0",
+  "description": "Private voice dictation, meeting notes, and AI-assisted writing for Windows.",
+  "author": "Zain Arif",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "tsc --noEmit -p tsconfig.json && electron-vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dist": "node scripts/dist-windows.mjs nsis",
+    "dist:dir": "node scripts/dist-windows.mjs dir",
+    "preview": "electron-vite preview",
+    "test:meeting-detector": "node --experimental-strip-types --test scripts/meeting-detector.test.mjs scripts/meeting-call-detection.test.mjs",
+    "test:meeting-overlay": "node --experimental-strip-types --test scripts/meeting-overlay.test.mjs",
+    "test:unit": "npm run test:meeting-detector && npm run test:meeting-overlay && node --experimental-strip-types --test scripts/window-bounds.test.mjs scripts/voice-intent.test.mjs scripts/app-name.test.mjs scripts/shortcut-countdown.test.mjs scripts/account-isolation.test.mjs scripts/assistant-intents.test.mjs scripts/history-storage.test.mjs scripts/history-notification.test.mjs scripts/speech-preview-policy.test.mjs scripts/audio-capture-registry.test.mjs scripts/removal-regression.test.mjs scripts/meeting-list.test.mjs scripts/meeting-summary.test.mjs scripts/meeting-storage.test.mjs scripts/meeting-consent.test.mjs scripts/calendar-sync.test.mjs scripts/meeting-reminders.test.mjs scripts/meeting-completion.test.mjs scripts/shortcut-email-safety.test.mjs scripts/toast-system.test.mjs scripts/guides.test.mjs",
+    "test:mcp-e2e": "node --experimental-strip-types --test scripts/mcp-e2e.test.mjs",
+    "test:google": "node --experimental-strip-types --test scripts/google-integration.test.mjs scripts/google-auth.test.mjs",
+    "test:e2e": "npm run test:unit && npm run test:mcp-e2e && npm run test:google && npm run build && node scripts/e2e.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource/instrument-serif": "^5.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "dotenv": "^18.0.10",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^7.18.7",
+    "uiohook-napi": "^1.5.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^3.0.0",
+    "playwright": "^1.65.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "overrides": {
+    "tar": "^8.1.5"
+  }
+}
