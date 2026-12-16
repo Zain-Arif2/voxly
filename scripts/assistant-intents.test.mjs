@@ -169,7 +169,7 @@ test("computes content-fit overlay widths while reserving space for the action r
     actionsWidth: 260,
     horizontalPadding: 36,
   });
-  assert.ok(short >= 320 && short <= 420);
+  assert.equal(short, 296);
   assert.equal(computeContentFitWidth({
     contentWidth: 1_200,
     actionsWidth: 600,

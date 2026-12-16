@@ -19,6 +19,7 @@ import { FloatingWidgetPage } from "./pages/FloatingWidgetPage";
 import { SpotlightPage } from "./pages/SpotlightPage";
 import { ShortcutOverlayPage } from "./pages/ShortcutOverlayPage";
 import { MeetingPromptPage } from "./pages/MeetingPromptPage";
+import { AppNavigationProvider } from "./components/AppNavigation";
 import { useEffect, useState } from "react";
 import { AudioLines, CalendarDays, Mail, Mic, Sparkles } from "lucide-react";
 
@@ -49,10 +50,23 @@ function GuardedRoutes() {
   const location = useLocation();
   const navigate = useNavigate();
   const [showStartup, setShowStartup] = useState(true);
+  const [pendingNotchMeetingId, setPendingNotchMeetingId] = useState<string | null>(null);
 
   useEffect(() => window.voxly.onMeetingDetailRequested((meetingId) => {
-    navigate(`/meetings/${meetingId}`);
+    setPendingNotchMeetingId(meetingId);
+    navigate("/meetings", { replace: true });
   }), [navigate]);
+
+  useEffect(() => window.voxly.onOpenConversationRequested((conversationId) => {
+    navigate("/conversations", { state: { openConversationId: conversationId } });
+  }), [navigate]);
+
+  useEffect(() => {
+    if (!pendingNotchMeetingId || location.pathname !== "/meetings") return;
+    const meetingId = pendingNotchMeetingId;
+    setPendingNotchMeetingId(null);
+    navigate(`/meetings/${meetingId}`);
+  }, [location.key, location.pathname, navigate, pendingNotchMeetingId]);
 
   useEffect(() => {
     if (!ready) return;
@@ -104,7 +118,9 @@ export function App() {
     <AppProvider>
       <ToastProvider>
         <HashRouter>
-          <GuardedRoutes />
+          <AppNavigationProvider>
+            <GuardedRoutes />
+          </AppNavigationProvider>
         </HashRouter>
       </ToastProvider>
     </AppProvider>

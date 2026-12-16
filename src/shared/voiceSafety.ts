@@ -19,6 +19,12 @@ export function isWhisperPromptAllowed(signal: AudioSignalSummary): boolean {
     signal.peak >= 0.015;
 }
 
+export function isInsufficientAudioSignal(signal: AudioSignalSummary): boolean {
+  return !Number.isFinite(signal.durationMs) || signal.durationMs < 600 ||
+    !Number.isFinite(signal.rms) || signal.rms < 0.005 ||
+    !Number.isFinite(signal.peak) || signal.peak < 0.015;
+}
+
 export function isNoSpeechTranscript(
   transcript: string,
   whisperPrompt: string,
@@ -59,7 +65,7 @@ export function shouldSkipDictationCleanup(text: string): boolean {
 
 export function computeContentFitWidth(
   metrics: OverlayWidthMetrics,
-  minimum = 320,
+  minimum = 190,
   maximum = 680,
 ): number {
   const required = Math.max(

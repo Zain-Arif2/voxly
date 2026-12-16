@@ -79,6 +79,7 @@ test("switching accounts restores only that account's workspace and history", as
     assert.deepEqual(snapshot.history, []);
     assert.equal(snapshot.workspace, null);
     await store.saveWorkspace(workspaceFor(accountA, "private conversation A"));
+    assert.equal(store.getActiveProfileName(), "local-preview user");
     await store.appendHistory(historyFor("history-a", "private transcript A"));
     const accountAKey = store.getActiveAccountKey();
 
@@ -86,6 +87,7 @@ test("switching accounts restores only that account's workspace and history", as
     assert.equal(snapshot.workspace, null);
     assert.deepEqual(snapshot.history, []);
     await store.saveWorkspace(workspaceFor(accountB, "private conversation B"));
+    assert.equal(store.getActiveProfileName(), "google user");
     await store.appendHistory(historyFor("history-b", "private transcript B"));
     const accountBKey = store.getActiveAccountKey();
 
@@ -106,10 +108,12 @@ test("switching accounts restores only that account's workspace and history", as
     assert.deepEqual(snapshot.history.map((entry) => entry.inputText), ["private transcript B"]);
 
     snapshot = await store.switchAccount(accountA, accountB);
+    assert.equal(store.getActiveProfileName(), "local-preview user");
     assert.equal(snapshot.workspace?.conversations[0]?.messages[0]?.content, "private conversation A");
     assert.deepEqual(snapshot.history.map((entry) => entry.inputText), ["private transcript A"]);
 
     snapshot = await store.switchAccount(accountB, accountA);
+    assert.equal(store.getActiveProfileName(), "google user");
     assert.equal(snapshot.workspace?.conversations[0]?.messages[0]?.content, "private conversation B");
     assert.deepEqual(snapshot.history.map((entry) => entry.inputText), ["private transcript B"]);
     assert.notEqual(accountAKey, accountBKey);

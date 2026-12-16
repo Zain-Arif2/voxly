@@ -6,6 +6,7 @@ files:
   - out/**
   - node_modules/**
   - package.json
+  - build/icon.ico
   - "!**/*.map"
   - "!**/.env*"
   - "!**/*.db"

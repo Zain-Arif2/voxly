@@ -52,6 +52,15 @@ import { McpToolsPanel } from "../components/McpToolsPanel";
 import { useVoiceCapture } from "../voice/useVoiceCapture";
 import { SkeletonList } from "../components/Skeletons";
 import { useCalendarSync } from "../state/useCalendarSync";
+import {
+  getVoiceShortcutPreset,
+  isVoiceShortcutPresetId,
+  VOICE_SHORTCUT_PRESETS,
+} from "../../../shared/voiceShortcuts";
+import {
+  shouldInterceptConversationEnter,
+  shouldSubmitConversationEnter,
+} from "../../../shared/conversationComposer";
 
 function PageIntro({
   eyebrow,
@@ -446,7 +455,6 @@ function MeetingDetails({ meeting }: { meeting: Meeting }) {
   }
 
   return <div className="page-content meeting-detail-page">
-    <button className="back-link" onClick={() => navigate("/meetings")}><ArrowRight className="back-arrow" size={15} /> All meetings</button>
     <div className="meeting-detail-header"><div><div className="detail-eyebrow"><span className="platform-mark"><Video size={15} /></span>{meeting.platform} <span>·</span> {formatDate(meeting.startsAt, { weekday: "long", month: "long", day: "numeric" })}</div><h1>{meeting.title}</h1><div className="meeting-detail-meta"><MeetingStatusTag status={meeting.status} /><span><Clock3 size={14} /> {formatTime(meeting.startsAt)}</span><span>{meeting.durationMinutes} min</span><span>{meeting.attendees.length} attendees</span></div></div><button className="icon-button" onClick={() => setConfirmDelete(true)} aria-label="More meeting actions"><MoreHorizontal size={19} /></button></div>
     {confirmDelete && <div className="inline-alert warning delete-confirm">Remove this meeting from your workspace? <button className="text-button" onClick={() => setConfirmDelete(false)}>Cancel</button><button className="text-button danger-text" onClick={() => { removeMeeting(meeting.id); navigate("/meetings"); }}>Remove meeting</button></div>}
     <div className="meeting-action-row"><button className={`button ${meeting.status === "live" ? "button-danger" : "button-primary"}`} onClick={toggleMeeting}>{meeting.status === "live" ? <><X size={15} /> End meeting</> : <><Play size={15} /> Start notes</>}</button>{meeting.joinUrl && <button className="button button-secondary" onClick={() => void joinMeeting()}><ArrowUpRight size={15} /> Join call</button>}{meeting.isRecording && <button className="button button-secondary" onClick={capture.isPaused ? capture.resume : capture.pause} disabled={capture.isProcessing}>{capture.isPaused ? <><Play size={15} /> Resume</> : <><Pause size={15} /> Pause</>}</button>}<button className={`button ${meeting.isRecording ? "button-recording" : "button-secondary"}`} onClick={() => void toggleRecording()} disabled={capture.isStarting || capture.isProcessing}><span className={`record-dot${meeting.isRecording ? " recording" : ""}`} />{meeting.isRecording ? "Stop recording" : capture.isStarting ? "Requesting audio…" : capture.isProcessing ? "Preparing summary…" : "Record audio"}</button><label className="meeting-audio-option"><input type="checkbox" checked={includeSystemAudio} disabled={meeting.isRecording || capture.isStarting} onChange={(event) => setIncludeSystemAudio(event.target.checked)} /> Include desktop audio</label><span className="recording-time">{meeting.isRecording ? `${capture.isPaused ? "Paused" : "Recording"} · ${Math.floor(elapsed / 60).toString().padStart(2, "0")}:${(elapsed % 60).toString().padStart(2, "0")}` : "Recording is off"}</span></div>
@@ -751,12 +759,37 @@ function GoogleConnectionsPanel() {
 
 export function ConversationsPage() {
   const { state, addConversation, addMessage, renameConversation, removeConversation } = useApp();
-  const [selectedId, setSelectedId] = useState(state.conversations[0]?.id ?? "");
+  const location = useLocation();
+  const requestedConversationId = (location.state as { openConversationId?: string } | null)?.openConversationId;
+  const [selectedId, setSelectedId] = useState(
+    requestedConversationId ?? state.conversations[0]?.id ?? "",
+  );
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [showTools, setShowTools] = useState(false);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
+  const threadMessagesRef = useRef<HTMLDivElement>(null);
+  const sendingRef = useRef(false);
+  const pendingMessageRef = useRef<{
+    content: string;
+    conversationId: string;
+    message: ConversationMessage;
+  } | null>(null);
   const selected = state.conversations.find((conversation) => conversation.id === selectedId) ?? state.conversations[0];
+  const toast = useToast();
+
+  useEffect(() => {
+    if (requestedConversationId && state.conversations.some((item) => item.id === requestedConversationId)) {
+      setSelectedId(requestedConversationId);
+    }
+  }, [requestedConversationId, state.conversations]);
+
+  useEffect(() => {
+    if (threadMessagesRef.current) {
+      threadMessagesRef.current.scrollTop = threadMessagesRef.current.scrollHeight;
+    }
+  }, [selected?.id, selected?.messages.length, sending]);
 
   function newConversation() {
     const created = addConversation("New conversation");
@@ -766,15 +799,26 @@ export function ConversationsPage() {
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const content = message.trim();
-    if (!content || sending) return;
+    if (!content || sendingRef.current) return;
+    sendingRef.current = true;
     setSending(true);
     setSendError(null);
     let activeConversation = selected;
     if (!activeConversation) activeConversation = addConversation(content.slice(0, 36));
     setSelectedId(activeConversation.id);
     const now = new Date().toISOString();
-    const userMessage: ConversationMessage = { id: crypto.randomUUID(), role: "user", content, createdAt: now };
-    addMessage(activeConversation.id, userMessage);
+    const pending = pendingMessageRef.current;
+    const userMessage = pending?.content === content && pending.conversationId === activeConversation.id
+      ? pending.message
+      : { id: crypto.randomUUID(), role: "user" as const, content, createdAt: now };
+    if (userMessage !== pending?.message) {
+      addMessage(activeConversation.id, userMessage);
+      pendingMessageRef.current = {
+        content,
+        conversationId: activeConversation.id,
+        message: userMessage,
+      };
+    }
     if (activeConversation.title === "New conversation") renameConversation(activeConversation.id, content.slice(0, 42));
     setMessage("");
     try {
@@ -788,24 +832,43 @@ export function ConversationsPage() {
         content: reply,
         createdAt: new Date().toISOString(),
       });
+      pendingMessageRef.current = null;
     } catch (error) {
       console.error("Could not generate a conversation reply.", error);
-      setSendError(error instanceof Error ? error.message : "The assistant could not generate a reply.");
+      const friendlyMessage = error instanceof Error ? error.message : "The assistant could not generate a reply.";
+      setSendError(friendlyMessage);
+      toast.error(friendlyMessage);
+      if (!messageInputRef.current?.value.trim()) setMessage(content);
     } finally {
+      sendingRef.current = false;
       setSending(false);
+      messageInputRef.current?.focus();
     }
   }
 
   return <div className="page-content conversations-page">
-    <PageIntro eyebrow="THOUGHTS THAT KEEP GOING" title="Conversations" subtitle="A home for questions, rough drafts, and the ideas you want to explore." action={<button className="button button-primary" onClick={newConversation}><Plus size={16} /> New conversation</button>} />
+    <div className="conversations-page-heading">
+      <PageIntro eyebrow="THOUGHTS THAT KEEP GOING" title="Conversations" subtitle="A home for questions, rough drafts, and the ideas you want to explore." action={<button className="button button-primary" onClick={newConversation}><Plus size={16} /> New conversation</button>} />
+    </div>
     <div className="conversation-workspace card">
       <aside className="conversation-sidebar"><div className="conversation-sidebar-head"><span className="eyebrow">YOUR THREADS</span><button className="icon-button subtle" onClick={newConversation} aria-label="New conversation" title="New conversation"><Plus size={17} /></button></div>{state.conversations.map((conversation) => <button key={conversation.id} title={conversation.title} className={`conversation-item${conversation.id === selected?.id ? " selected" : ""}`} onClick={() => setSelectedId(conversation.id)}><MessageSquareText size={16} aria-hidden="true" /><span><strong title={conversation.title}>{conversation.title}</strong><small title={conversation.messages.at(-1)?.content ?? "No messages yet"}>{conversation.messages.at(-1)?.content ?? "No messages yet"}</small></span></button>)}{state.conversations.length === 0 && <div className="empty-inline">Your saved conversations will show up here.</div>}</aside>
       <section className="conversation-thread" aria-label="Conversation thread">
         {selected ? <>
           <header className="thread-header"><div><span className="eyebrow">SAVED CONVERSATION</span><h2>{selected.title}</h2></div><button className="icon-button subtle" onClick={() => { if (window.confirm("Remove this conversation from this device?")) { removeConversation(selected.id); setSelectedId(""); } }} aria-label="Delete conversation" title="Delete conversation"><X size={17} /></button></header>
-          <div className="thread-messages">{selected.messages.map((item) => <article key={item.id} className={`thread-message ${item.role}`}><span className="message-avatar">{item.role === "assistant" ? <Sparkles size={14} /> : "A"}</span><div><span className="message-role">{item.role === "assistant" ? "VOXLY" : state.profile.name.toUpperCase()}</span><p>{item.content}</p></div></article>)}{sending && <div className="assistant-typing"><span /><span /><span /> Thinking…</div>}</div>
+          <div className="thread-messages" ref={threadMessagesRef}>{selected.messages.map((item) => <article key={item.id} className={`thread-message ${item.role}`}><span className="message-avatar">{item.role === "assistant" ? <Sparkles size={14} /> : "A"}</span><div><span className="message-role">{item.role === "assistant" ? "VOXLY" : state.profile.name.toUpperCase()}</span><p>{item.content}</p></div></article>)}{sending && <div className="assistant-typing"><span /><span /><span /> Thinking…</div>}</div>
           {sendError && <div className="inline-error-retry" role="alert"><span>{sendError}</span><button className="button button-secondary button-small" type="button" onClick={() => setSendError(null)}>Dismiss</button></div>}
-          <form className="message-composer" onSubmit={(event) => void sendMessage(event)}><textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Write a thought or question…" rows={2} /><div className="composer-footer"><span>Replies use Groq and are saved with this conversation.</span><div><button type="button" className="button button-secondary button-small" onClick={() => setShowTools(true)}><Wrench size={14} /> MCP tools</button><button type="submit" className="button button-primary button-small" disabled={!message.trim() || sending}><Send size={14} /> Send</button></div></div></form>
+          <form className="message-composer" onSubmit={(event) => void sendMessage(event)}><textarea ref={messageInputRef} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => {
+            const enterEvent = {
+              key: event.key,
+              shiftKey: event.shiftKey,
+              isComposing: event.nativeEvent.isComposing,
+              keyCode: event.nativeEvent.keyCode,
+            };
+            if (!shouldInterceptConversationEnter(enterEvent)) return;
+            event.preventDefault();
+            if (!shouldSubmitConversationEnter(enterEvent, message, sendingRef.current)) return;
+            event.currentTarget.form?.requestSubmit();
+          }} placeholder="Write a thought or question…" rows={2} /><div className="composer-footer"><span>Replies use Groq and are saved with this conversation.</span><div><button type="button" className="button button-secondary button-small" onClick={() => setShowTools(true)}><Wrench size={14} /> MCP tools</button><button type="submit" className="button button-primary button-small" disabled={!message.trim() || sending}><Send size={14} /> Send</button></div></div><small className="composer-keyboard-hint">Enter to send, Shift+Enter for a new line</small></form>
         </> : <div className="empty-state"><span className="empty-state-icon"><MessageSquareText size={22} /></span><h3>Start with a thought</h3><p>Create a conversation to collect questions and ideas.</p><button className="button button-primary" onClick={newConversation}><Plus size={15} /> New conversation</button></div>}
       </section>
     </div>
@@ -832,6 +895,7 @@ export function SettingsPage() {
       : "general";
   });
   const autoInsertHighlight = useGuideHighlight<HTMLDivElement>("auto-insert");
+  const promptAutoInsertHighlight = useGuideHighlight<HTMLDivElement>("prompt-auto-insert");
   const autoGmailHighlight = useGuideHighlight<HTMLDivElement>("auto-gmail-draft");
   const speechLanguageHighlight = useGuideHighlight<HTMLLabelElement>("speech-language");
   const shortcutKeysHighlight = useGuideHighlight<HTMLDivElement>("shortcut-keys");
@@ -845,8 +909,6 @@ export function SettingsPage() {
     }
   }, [location.state]);
   const [appVersion, setAppVersion] = useState("Checking…");
-  const [shortcutDraft, setShortcutDraft] = useState(state.preferences.shortcutAccelerator);
-  const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [rewriteShortcutDraft, setRewriteShortcutDraft] = useState(state.preferences.rewriteShortcutAccelerator ?? "");
   const [rewriteShortcutError, setRewriteShortcutError] = useState<string | null>(null);
   const [meetingSettingsBusy, setMeetingSettingsBusy] = useState(false);
@@ -867,24 +929,12 @@ export function SettingsPage() {
     });
   }, []);
   useEffect(() => {
-    setShortcutDraft(state.preferences.shortcutAccelerator);
-  }, [state.preferences.shortcutAccelerator]);
-  useEffect(() => {
     setRewriteShortcutDraft(state.preferences.rewriteShortcutAccelerator ?? "");
   }, [state.preferences.rewriteShortcutAccelerator]);
 
   function savePreference(patch: Partial<Preferences>) {
     updatePreferences(patch);
     toast.success("Settings saved");
-  }
-
-  function saveShortcut() {
-    if (!isValidShortcutBinding(shortcutDraft)) {
-      setShortcutError("Use one or more modifiers and at most one key, such as Control+Escape.");
-      return;
-    }
-    savePreference({ shortcutAccelerator: shortcutDraft.trim() });
-    setShortcutError(null);
   }
 
   function saveRewriteShortcut() {
@@ -896,7 +946,7 @@ export function SettingsPage() {
       setRewriteShortcutError("Use modifiers and one regular key, such as Control+Alt+R.");
       return;
     }
-    if (binding.toLowerCase() === state.preferences.shortcutAccelerator.toLowerCase()) {
+    if (binding.toLowerCase() === getVoiceShortcutPreset(state.preferences.shortcutAccelerator).accelerator.toLowerCase()) {
       setRewriteShortcutError("Choose a different shortcut from the voice shortcut.");
       return;
     }
@@ -1005,12 +1055,41 @@ export function SettingsPage() {
         <button className={tab === "account" ? "selected" : ""} onClick={() => setTab("account")}>Account & plan</button>
       </nav>
       <section className="settings-panel card">
-        {tab === "general" && <><div className="settings-panel-head"><span className="eyebrow">YOUR WORKSPACE</span><h2>General preferences</h2><p>Small adjustments to make Voxly feel at home.</p></div><SettingToggle title="Launch when I sign in" description="Open Voxly when you start your computer." checked={state.preferences.launchAtLogin} onChange={(checked) => savePreference({ launchAtLogin: checked })} /><SettingToggle title="Keep running in the tray" description="Choose to leave Voxly available when you close the main window." checked={state.preferences.closeToTray} onChange={(checked) => savePreference({ closeToTray: checked })} /><label className="setting-select-row"><span><strong>Appearance</strong><small>Choose Light, Dark, or follow your Windows system theme.</small></span><select aria-label="Theme" value={state.preferences.theme} onChange={(event) => savePreference({ theme: event.target.value as "light" | "dark" | "system" })}><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select></label><SettingToggle title="Enable global voice shortcut" description="Hold the configured keys while speaking, or use toggle mode to start and stop capture." checked={state.preferences.holdToTalkEnabled} onChange={(checked) => savePreference({ holdToTalkEnabled: checked })} /><label className="setting-select-row"><span><strong>Shortcut behavior</strong><small>If the native keyboard hook is unavailable, Voxly registers a toggle shortcut instead.</small></span><select value={state.preferences.shortcutMode} onChange={(event) => savePreference({ shortcutMode: event.target.value === "toggle" ? "toggle" : "hold" })}><option value="hold">Hold to talk</option><option value="toggle">Toggle capture</option></select></label>        <div ref={shortcutKeysHighlight.ref} className={`setting-select-row shortcut-binding-row${shortcutKeysHighlight.className ? ` ${shortcutKeysHighlight.className}` : ""}`}><label htmlFor="shortcut-binding"><span><strong>Shortcut keys</strong><small>Use modifiers and an optional key, such as Control+Shift, Control+Escape, or Control+Shift+Space.</small></span></label><div className="shortcut-binding-control"><input id="shortcut-binding" value={shortcutDraft} onChange={(event) => setShortcutDraft(event.target.value)} placeholder="Control+Shift" aria-label="Global voice shortcut" /><button className="button button-secondary button-small" onClick={saveShortcut} disabled={shortcutDraft.trim() === state.preferences.shortcutAccelerator}>Save</button></div>{shortcutError && <span className="field-error" role="alert">{shortcutError}</span>}</div><div className="setting-select-row shortcut-binding-row"><label htmlFor="rewrite-shortcut-binding"><span><strong>Rewrite selection shortcut</strong><small>Optional and off by default. Select text, then use a shortcut such as Control+Alt+R to speak a rewrite instruction.</small></span></label><div className="shortcut-binding-control"><input id="rewrite-shortcut-binding" value={rewriteShortcutDraft} onChange={(event) => setRewriteShortcutDraft(event.target.value)} placeholder="Off" aria-label="Rewrite selection shortcut" /><button className="button button-secondary button-small" onClick={saveRewriteShortcut} disabled={rewriteShortcutDraft.trim() === (state.preferences.rewriteShortcutAccelerator ?? "")}>Save</button></div>{rewriteShortcutError && <span className="field-error" role="alert">{rewriteShortcutError}</span>}</div><SettingToggle title="Use active app for writing tone" description="Voxly uses only the active app name and window category. It never reads other apps' screen content." checked={state.preferences.appAwareToneEnabled ?? true} onChange={(checked) => savePreference({ appAwareToneEnabled: checked })} />        <div className="setting-toggle-row"><div><strong>Selected-text processing approval</strong><span>{state.preferences.rewriteSelectionConsentGranted ? "Approval is saved. The first rewrite showed the selected text and Groq processing details." : "Not approved. Before the first rewrite is sent, Voxly will show the exact selected text and what is sent to Groq."}</span></div>{state.preferences.rewriteSelectionConsentGranted && <button className="button button-secondary button-small" type="button" onClick={() => savePreference({ rewriteSelectionConsentGranted: false })}>Revoke approval</button>}</div><SettingToggle title="Show voice notch" description="Keep the top-edge indicator visible while Voxly is running." checked={state.preferences.notchEnabled} onChange={(checked) => savePreference({ notchEnabled: checked })} /><SettingToggle title="Notch glow" description="Show a soft accent glow while recording or on errors." checked={state.preferences.notchGlowEnabled} onChange={(checked) => savePreference({ notchGlowEnabled: checked })} /><AudioCueSettingsPanel preferences={state.preferences} onUpdate={savePreference} /><SettingToggle title="Desktop notifications" description="Show reminders and meeting updates from Voxly." checked={state.preferences.notifications} onChange={(checked) => savePreference({ notifications: checked })} /></>}
+        {tab === "general" && <>
+          <div className="settings-panel-head"><span className="eyebrow">YOUR WORKSPACE</span><h2>General preferences</h2><p>Small adjustments to make Voxly feel at home.</p></div>
+          <SettingToggle title="Launch when I sign in" description="Open Voxly when you start your computer." checked={state.preferences.launchAtLogin} onChange={(checked) => savePreference({ launchAtLogin: checked })} />
+          <SettingToggle title="Keep running in the tray" description="Choose to leave Voxly available when you close the main window." checked={state.preferences.closeToTray} onChange={(checked) => savePreference({ closeToTray: checked })} />
+          <label className="setting-select-row"><span><strong>Appearance</strong><small>Choose Light, Dark, or follow your Windows system theme.</small></span><select aria-label="Theme" value={state.preferences.theme} onChange={(event) => savePreference({ theme: event.target.value as "light" | "dark" | "system" })}><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select></label>
+          <SettingToggle title="Enable global voice shortcut" description="Hold the configured keys while speaking, or use toggle mode to start and stop capture." checked={state.preferences.holdToTalkEnabled} onChange={(checked) => savePreference({ holdToTalkEnabled: checked })} />
+          <label className="setting-select-row"><span><strong>Shortcut behavior</strong><small>If the native keyboard hook is unavailable, Voxly registers a toggle shortcut instead.</small></span><select value={state.preferences.shortcutMode} onChange={(event) => savePreference({ shortcutMode: event.target.value === "toggle" ? "toggle" : "hold" })}><option value="hold">Hold to talk</option><option value="toggle">Toggle capture</option></select></label>
+          <div ref={shortcutKeysHighlight.ref} className={`setting-select-row shortcut-binding-row${shortcutKeysHighlight.className ? ` ${shortcutKeysHighlight.className}` : ""}`}>
+            <label htmlFor="shortcut-binding"><span><strong>Shortcut keys</strong><small>Choose the keys to hold while speaking. Voxly starts recording when held and stops when released.</small></span></label>
+            <select id="shortcut-binding" aria-label="Global voice shortcut" value={state.preferences.shortcutAccelerator} onChange={(event) => {
+              const presetId = event.target.value;
+              if (isVoiceShortcutPresetId(presetId)) savePreference({ shortcutAccelerator: presetId });
+            }}>
+              {VOICE_SHORTCUT_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+            </select>
+          </div>
+          <div className="setting-select-row shortcut-binding-row"><label htmlFor="rewrite-shortcut-binding"><span><strong>Rewrite selection shortcut</strong><small>Optional and off by default. Select text, then use a shortcut such as Control+Alt+R to speak a rewrite instruction.</small></span></label><div className="shortcut-binding-control"><input id="rewrite-shortcut-binding" value={rewriteShortcutDraft} onChange={(event) => setRewriteShortcutDraft(event.target.value)} placeholder="Off" aria-label="Rewrite selection shortcut" /><button className="button button-secondary button-small" onClick={saveRewriteShortcut} disabled={rewriteShortcutDraft.trim() === (state.preferences.rewriteShortcutAccelerator ?? "")}>Save</button></div>{rewriteShortcutError && <span className="field-error" role="alert">{rewriteShortcutError}</span>}</div>
+          <SettingToggle title="Use active app for writing tone" description="Voxly uses only the active app name and window category. It never reads other apps' screen content." checked={state.preferences.appAwareToneEnabled ?? true} onChange={(checked) => savePreference({ appAwareToneEnabled: checked })} />
+          <div className="setting-toggle-row"><div><strong>Selected-text processing approval</strong><span>{state.preferences.rewriteSelectionConsentGranted ? "Approval is saved. The first rewrite showed the selected text and Groq processing details." : "Not approved. Before the first rewrite is sent, Voxly will show the exact selected text and what is sent to Groq."}</span></div>{state.preferences.rewriteSelectionConsentGranted && <button className="button button-secondary button-small" type="button" onClick={() => savePreference({ rewriteSelectionConsentGranted: false })}>Revoke approval</button>}</div>
+          <SettingToggle title="Show voice notch" description="Keep the top-edge indicator visible while Voxly is running." checked={state.preferences.notchEnabled} onChange={(checked) => savePreference({ notchEnabled: checked })} />
+          <SettingToggle title="Notch glow" description="Show a soft accent glow while recording or on errors." checked={state.preferences.notchGlowEnabled} onChange={(checked) => savePreference({ notchGlowEnabled: checked })} />
+          <AudioCueSettingsPanel preferences={state.preferences} onUpdate={savePreference} />
+          <SettingToggle title="Desktop notifications" description="Show reminders and meeting updates from Voxly." checked={state.preferences.notifications} onChange={(checked) => savePreference({ notifications: checked })} />
+        </>}
         {tab === "general" && <div ref={autoInsertHighlight.ref} className={autoInsertHighlight.className || undefined}><SettingToggle
           title="Insert results automatically"
           description="Insert shortcut results into the app that was focused when you started speaking. You can turn this off and use Copy instead."
           checked={state.preferences.insertResultsAutomatically ?? true}
           onChange={(checked) => savePreference({ insertResultsAutomatically: checked })}
+        /></div>}
+        {tab === "general" && <div ref={promptAutoInsertHighlight.ref} className={promptAutoInsertHighlight.className || undefined}><SettingToggle
+          title="Automatically insert voice prompts"
+          description="When enabled, coding prompts insert at the cursor in the app where you started speaking. Off by default; you can always choose Paste here on the result card."
+          checked={state.preferences.promptResultsAutoInsert ?? false}
+          onChange={(checked) => savePreference({ promptResultsAutoInsert: checked })}
         /></div>}
         {tab === "general" && <div ref={autoGmailHighlight.ref} className={autoGmailHighlight.className || undefined}><SettingToggle
           title="Automatically save email drafts to Gmail"

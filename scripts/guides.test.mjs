@@ -14,8 +14,8 @@ import {
 } from "../src/shared/guides.ts";
 import { LocalSqliteStore } from "../src/main/store.ts";
 
-test("guides catalog contains 5 authentic guides with 3-5 steps each and excludes deprecated topics", async () => {
-  assert.equal(GUIDES.length, 5);
+test("guides catalog contains 6 authentic guides with 3-5 steps each and excludes deprecated topics", async () => {
+  assert.equal(GUIDES.length, 6);
   const disallowedPattern = /\b(hindi|workflows?|diagnostics?|sound volume)\b/i;
 
   for (const guide of GUIDES) {
@@ -38,6 +38,7 @@ test("guides catalog contains 5 authentic guides with 3-5 steps each and exclude
     "Turn a meeting into a recap",
     "Make Voxly sound like you",
     "Privacy and shortcuts",
+    "Create coding prompts by voice",
   ];
   assert.deepEqual(GUIDES.map((g) => g.title), expectedTitles);
 
@@ -99,7 +100,7 @@ test("computeAutoCompletedSteps completes matching rules once from mocked state"
 });
 
 test("getOverallGuidesProgress, getNextIncompleteGuide, and reset helper compute next guide cleanly", () => {
-  assert.deepEqual(getOverallGuidesProgress([]), { completedGuides: 0, totalGuides: 5 });
+  assert.deepEqual(getOverallGuidesProgress([]), { completedGuides: 0, totalGuides: 6 });
   assert.equal(getNextIncompleteGuide([]).id, GUIDES[0].id);
 
   // Complete all steps of guide 1 -> next incomplete is guide 2
@@ -108,7 +109,7 @@ test("getOverallGuidesProgress, getNextIncompleteGuide, and reset helper compute
     stepId: step.id,
     completedAt: "2026-01-01T00:00:00.000Z",
   }));
-  assert.deepEqual(getOverallGuidesProgress(records), { completedGuides: 1, totalGuides: 5 });
+  assert.deepEqual(getOverallGuidesProgress(records), { completedGuides: 1, totalGuides: 6 });
   assert.equal(getNextIncompleteGuide(records).id, GUIDES[1].id);
   assert.equal(getGuideProgressSummary(GUIDES[0], records).isCompleted, true);
 
@@ -120,7 +121,7 @@ test("getOverallGuidesProgress, getNextIncompleteGuide, and reset helper compute
       completedAt: "2026-01-01T00:00:00.000Z",
     })),
   );
-  assert.deepEqual(getOverallGuidesProgress(allRecords), { completedGuides: 5, totalGuides: 5 });
+  assert.deepEqual(getOverallGuidesProgress(allRecords), { completedGuides: 6, totalGuides: 6 });
   assert.equal(getNextIncompleteGuide(allRecords).id, GUIDES[0].id);
 });
 

@@ -31,6 +31,8 @@ const meetingPlatforms: Record<"zoom" | "teams" | "webex" | "slack" | "discord" 
   firefox: "Firefox",
 };
 
+const MEETING_CONSENT_SCRIM_PADDING = 16;
+
 function platformFromMeetLink(meetLink: string | null): MeetingPlatform {
   if (!meetLink) return "In person";
   if (/meet\.google\.com/i.test(meetLink)) return "Google Meet";
@@ -58,6 +60,7 @@ export function MeetingPromptPage() {
   const [pointerHovered, setPointerHovered] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const consentCardRef = useRef<HTMLElement | null>(null);
   const displayStreamRef = useRef<MediaStream | null>(null);
   const meetingIdRef = useRef<string | null>(null);
   const meetingTitleRef = useRef<string>("Meeting recording");
@@ -194,29 +197,31 @@ export function MeetingPromptPage() {
   useLayoutEffect(() => {
     if (!prompt || !surfaceRef.current) return;
     const surface = surfaceRef.current;
+    const consentCard = showMeetingConsent ? consentCardRef.current : null;
     const reportSize = () => {
-      const width = Math.ceil(surface.scrollWidth);
-      const height = Math.ceil(surface.scrollHeight);
+      const cardBounds = consentCard?.getBoundingClientRect();
+      const width = Math.ceil(consentCard
+        ? Math.max(consentCard.scrollWidth, cardBounds?.width ?? 0) + MEETING_CONSENT_SCRIM_PADDING * 2
+        : surface.scrollWidth);
+      const height = Math.ceil(consentCard
+        ? Math.max(consentCard.scrollHeight, cardBounds?.height ?? 0) + MEETING_CONSENT_SCRIM_PADDING * 2
+        : surface.scrollHeight);
       if (width > 0 && height > 0) {
         window.voxly.reportMeetingPromptSize({ width, height });
       }
     };
     const observer = new ResizeObserver(reportSize);
     observer.observe(surface);
+    if (consentCard) observer.observe(consentCard);
     reportSize();
     return () => {
       observer.disconnect();
     };
   }, [
+    prompt,
+    showMeetingConsent,
     busy,
     error,
-    prompt?.id,
-    prompt?.kind,
-    prompt?.kind === "meeting-feedback" ? prompt.stage : undefined,
-    prompt?.kind === "reminder" || prompt?.kind === "meeting-feedback" ? prompt.title : prompt?.appName,
-    prompt?.kind === "reminder" ? prompt.cueLabel : prompt?.kind !== "meeting-feedback" ? prompt?.confidence : undefined,
-    prompt?.kind === "reminder" ? prompt.meetLink : undefined,
-    prompt?.kind === "reminder" ? prompt.recordingActive : undefined,
     recordingFinishedWithError,
   ]);
 
@@ -732,7 +737,7 @@ export function MeetingPromptPage() {
       </div>
     </main>
     {showMeetingConsent && <div className="meeting-consent-scrim">
-      <section className="meeting-consent-card" role="dialog" aria-modal="true" aria-labelledby="meeting-consent-heading">
+      <section ref={consentCardRef} className="meeting-consent-card" role="dialog" aria-modal="true" aria-labelledby="meeting-consent-heading">
         <span className="meeting-prompt-brand">Voxly</span>
         <h2 id="meeting-consent-heading">Before recording</h2>
         <p>Voxly records audio from your microphone and sends it to Groq to be transcribed and summarized. Recording starts only when you click Record.</p>

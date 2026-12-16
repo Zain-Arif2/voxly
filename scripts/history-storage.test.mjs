@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { LocalSqliteStore } from "../src/main/store.ts";
 
 const assistantKinds = [
+  "greeting",
   "email_draft",
   "short_message",
   "document",

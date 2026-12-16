@@ -22,6 +22,7 @@ interface ForegroundTarget {
   handle: number;
   processName: string;
   appContext: AssistantAppContext;
+  wasMaximized: boolean;
 }
 
 type ShortcutCallbacks = {
@@ -652,6 +653,7 @@ async function getForegroundTarget(): Promise<ForegroundTarget | null> {
     "public static class VoxlyForegroundWindow {",
     "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
     "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);",
+    "  [DllImport(\"user32.dll\")] public static extern bool IsZoomed(IntPtr hWnd);",
     "  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);",
     "}",
     "'@",
@@ -662,7 +664,7 @@ async function getForegroundTarget(): Promise<ForegroundTarget | null> {
     "try { $processName = (Get-Process -Id $processId -ErrorAction Stop).ProcessName } catch { $processName = 'Unknown' }",
     "$titleBuffer = New-Object System.Text.StringBuilder 1024",
     "[void][VoxlyForegroundWindow]::GetWindowText($handle, $titleBuffer, $titleBuffer.Capacity)",
-    "[pscustomobject]@{ handle = $handle.ToInt64(); processName = $processName; windowTitle = $titleBuffer.ToString() } | ConvertTo-Json -Compress",
+    "[pscustomobject]@{ handle = $handle.ToInt64(); processName = $processName; windowTitle = $titleBuffer.ToString(); wasMaximized = [VoxlyForegroundWindow]::IsZoomed($handle) } | ConvertTo-Json -Compress",
   ].join("\n");
   const output = await runPowerShell(script);
   if (!output.trim()) return null;
@@ -686,7 +688,12 @@ async function getForegroundTarget(): Promise<ForegroundTarget | null> {
   if (/^(?:voxly|electron)$/i.test(processName)) return null;
   if (!Number.isSafeInteger(handle) || handle <= 0) return null;
   const appContext = categorizeActiveApp(processName, String(parsed.windowTitle));
-  return { handle, processName, appContext };
+  return {
+    handle,
+    processName,
+    appContext,
+    wasMaximized: "wasMaximized" in parsed && parsed.wasMaximized === true,
+  };
 }
 
 async function sendPasteToTarget(target: ForegroundTarget): Promise<void> {
@@ -710,13 +717,15 @@ async function sendKeyboardShortcutToTarget(
     "public static class VoxlyPasteWindow {",
     "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
     "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int command);",
+    "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
     "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
     "  [DllImport(\"user32.dll\")] public static extern bool IsWindow(IntPtr hWnd);",
     "}",
     "'@",
     `$handle = [IntPtr]::new([long]${target.handle})`,
     "if (-not [VoxlyPasteWindow]::IsWindow($handle)) { throw 'The destination window is no longer available.' }",
-    "[void][VoxlyPasteWindow]::ShowWindow($handle, 9)",
+    // Restore only if the target was minimized during capture, preserving its original maximized state.
+    `if ([VoxlyPasteWindow]::IsIconic($handle)) { [void][VoxlyPasteWindow]::ShowWindow($handle, ${target.wasMaximized ? 3 : 9}) }`,
     "if (-not [VoxlyPasteWindow]::SetForegroundWindow($handle)) { throw 'Windows could not focus the destination window.' }",
     "Start-Sleep -Milliseconds 180",
     "if ([VoxlyPasteWindow]::GetForegroundWindow() -ne $handle) { throw 'The destination window did not receive focus; text was not pasted.' }",

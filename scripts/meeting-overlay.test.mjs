@@ -22,7 +22,7 @@ const zoomSession = {
 test("meeting notch bounds fit measured content, clamp widths, and stay at the work-area top", () => {
   const workArea = { x: 120, y: 30, width: 1_280, height: 800 };
   const recording = computeMeetingPromptBounds("recording", { width: 410, height: 42 }, workArea);
-  assert.equal(recording.width, 280);
+  assert.equal(recording.width, 240);
   assert.equal(recording.height, 42);
   assert.equal(recording.y, workArea.y);
   assert.equal(recording.x, workArea.x + (workArea.width - recording.width) / 2);
@@ -37,11 +37,11 @@ test("meeting notch bounds fit measured content, clamp widths, and stay at the w
   assert.equal(callEnded.height, 60);
 
   const feedback = computeMeetingPromptBounds("meeting-feedback", { width: 220, height: 104 }, workArea);
-  assert.equal(feedback.width, 340);
+  assert.equal(feedback.width, 220);
   assert.equal(feedback.height, 104);
 
   const wideFeedback = computeMeetingPromptBounds("meeting-feedback", { width: 620, height: 132 }, workArea);
-  assert.equal(wideFeedback.width, 460);
+  assert.equal(wideFeedback.width, 360);
   assert.equal(wideFeedback.height, 132);
 });
 

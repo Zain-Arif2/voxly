@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  Conversation,
   ConversationMessage,
   AssistantAppContext,
   AssistantResult,
@@ -135,6 +136,16 @@ const api: VoxlyApi = {
     ipcRenderer.on("workspace:preferences-changed", listener);
     return () => ipcRenderer.removeListener("workspace:preferences-changed", listener);
   },
+  onShortcutConversationSaved(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, conversation: Conversation) => callback(conversation);
+    ipcRenderer.on("workspace:shortcut-conversation-saved", listener);
+    return () => ipcRenderer.removeListener("workspace:shortcut-conversation-saved", listener);
+  },
+  onOpenConversationRequested(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, conversationId: string) => callback(conversationId);
+    ipcRenderer.on("navigation:open-conversation", listener);
+    return () => ipcRenderer.removeListener("navigation:open-conversation", listener);
+  },
   onHistoryChanged(callback) {
     const listener = (_event: Electron.IpcRendererEvent, payload: HistoryChangedEvent) => callback(payload);
     ipcRenderer.on("history:changed", listener);
@@ -170,14 +181,16 @@ const api: VoxlyApi = {
   minimizeWindow: () => ipcRenderer.invoke("app:minimize") as Promise<void>,
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke("settings:set-launch-at-login", enabled) as Promise<void>,
   setCloseToTray: (enabled) => ipcRenderer.invoke("settings:set-close-to-tray", enabled) as Promise<void>,
-  setShortcutPreferences: (enabled, mode, accelerator, rewriteAccelerator = "") =>
+  setShortcutPreferences: (enabled, mode, presetId, rewriteAccelerator = "") =>
     ipcRenderer.invoke(
       "settings:set-shortcut-preferences",
       enabled,
       mode,
-      accelerator,
+      presetId,
       rewriteAccelerator,
     ) as Promise<void>,
+  openConversations: (conversationId: string) =>
+    ipcRenderer.invoke("app:open-conversations", conversationId) as Promise<void>,
   setShortcutOverlayEditable: (editable) =>
     ipcRenderer.invoke("notch:set-editable", editable) as Promise<void>,
   setMeetingDetectionPreferences: (enabled: boolean, watchedApps: MeetingAppId[]) =>
@@ -229,8 +242,8 @@ const api: VoxlyApi = {
     return () => ipcRenderer.removeListener("meetings:open-detail", listener);
   },
   pasteText: (sessionId, text) => ipcRenderer.invoke("paste:text", sessionId, text),
-  autoInsertShortcutResult: (sessionId, text) =>
-    ipcRenderer.invoke("paste:auto-insert-shortcut-result", sessionId, text) as Promise<ShortcutAutoInsertResult>,
+  autoInsertShortcutResult: (sessionId, text, kind) =>
+    ipcRenderer.invoke("paste:auto-insert-shortcut-result", sessionId, text, kind) as Promise<ShortcutAutoInsertResult>,
   copyText: (text) => ipcRenderer.invoke("paste:copy-text", text) as Promise<void>,
   getForegroundAppName: () => ipcRenderer.invoke("paste:foreground-app"),
   onDictationRequested(callback) {

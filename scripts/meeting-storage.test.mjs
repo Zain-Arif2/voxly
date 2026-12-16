@@ -128,7 +128,7 @@ test("processing meetings persist transcript and notes, then recover to a retry 
     try {
       const schema = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'meetings'").get().sql;
       assert.match(schema, /status IN \('upcoming', 'live', 'completed'\)/);
-      assert.equal(database.prepare("PRAGMA user_version").get().user_version, 18);
+      assert.equal(database.prepare("PRAGMA user_version").get().user_version, 20);
     } finally {
       database.close();
     }

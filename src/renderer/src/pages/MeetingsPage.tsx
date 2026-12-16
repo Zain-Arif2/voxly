@@ -429,7 +429,6 @@ function MeetingDetails({ meeting }: { meeting: Meeting }) {
 
   return <div className="page-content meeting-detail-page">
     <div className="meeting-detail-sticky">
-      <button className="back-link" onClick={() => navigate("/meetings")}><ArrowRight className="back-arrow" size={15} /> All meetings</button>
       <div className="meeting-detail-header">
         <div>
           <div className="detail-eyebrow"><span className="platform-mark"><Video size={15} /></span>{meeting.sourceApp ?? meeting.platform} <span>·</span> {formatDate(meeting.startsAt)}</div>
@@ -682,7 +681,7 @@ export function MeetingsPage() {
     return <MeetingDetails meeting={meeting} />;
   }
 
-  return <div className="page-content">
+  return <div className="page-content meetings-page-content">
     <div className="page-intro"><div><span className="eyebrow">YOUR CONVERSATIONS</span><h1>Meetings</h1><p>Record a conversation, then keep the transcript and its useful details close.</p></div><button ref={startHighlight.ref} className={`button button-primary${startHighlight.className ? ` ${startHighlight.className}` : ""}`} onClick={() => void requestRecording()}><Mic size={16} /> Start recording</button></div>
     <div className="tab-bar meeting-page-tabs" role="tablist" aria-label="Meetings sections">
       <button className={activeTab === "meetings" ? "active" : ""} role="tab" aria-selected={activeTab === "meetings"} onClick={() => setActiveTab("meetings")}>All meetings <span>{state.meetings.length}</span></button>

@@ -30,12 +30,14 @@ export type VoiceProcessingMode = VoiceMode | "shortcut" | "selection-rewrite";
 export type HistoryMode = VoiceMode | "meeting";
 export type HistoryFilter = "all" | "assistant" | "meeting";
 export type AssistantIntent =
+  | "greeting"
   | "email_draft"
   | "short_message"
   | "document"
   | "rewrite"
   | "summary"
   | "code_prompt"
+  | "prompt_request"
   | "capabilities"
   | "question";
 export type AssistantAppCategory = "email" | "chat" | "code" | "document" | "notes" | "other";
@@ -69,6 +71,12 @@ export type HistoryChangedSource =
 export interface HistoryChangedEvent {
   source: HistoryChangedSource;
 }
+
+export type VoiceShortcutPresetId =
+  | "ctrl-shift"
+  | "ctrl-alt"
+  | "ctrl-shift-space"
+  | "ctrl-alt-space";
 
 export type SpeechLanguage = "auto" | "english" | "roman-urdu-english" | "urdu";
 
@@ -288,7 +296,7 @@ export interface Preferences {
   popupSoundsEnabled: boolean;
   holdToTalkEnabled: boolean;
   shortcutMode: "hold" | "toggle";
-  shortcutAccelerator: string;
+  shortcutAccelerator: VoiceShortcutPresetId;
   meetingDetectionEnabled: boolean;
   meetingDetectionWatchedApps: MeetingAppId[];
   meetingRemindersEnabled?: boolean;
@@ -300,6 +308,7 @@ export interface Preferences {
   rewriteShortcutAccelerator?: string;
   rewriteSelectionConsentGranted?: boolean;
   insertResultsAutomatically?: boolean;
+  promptResultsAutoInsert?: boolean;
   autoCreateGmailDraft?: boolean;
   gmailAutoDraftConsentGranted?: boolean;
   gmailAutoDraftConsentDeclined?: boolean;
@@ -695,6 +704,8 @@ export interface VoxlyApi {
   requestSelectionRewriteConsent(sessionId: string, selectedText: string): Promise<boolean>;
   onRewriteSelectionConsentChanged(callback: (granted: boolean) => void): () => void;
   onWorkspacePreferencesChanged(callback: (preferences: Preferences) => void): () => void;
+  onShortcutConversationSaved(callback: (conversation: Conversation) => void): () => void;
+  onOpenConversationRequested(callback: (conversationId: string) => void): () => void;
   onHistoryChanged(callback: (event: HistoryChangedEvent) => void): () => void;
   callMcpTool(
     serverId: string,
@@ -704,6 +715,7 @@ export interface VoxlyApi {
   generateConversationReply(messages: ConversationMessage[]): Promise<string>;
   openFloatingWidget(): Promise<void>;
   openExternal(url: string): Promise<void>;
+  openConversations(conversationId: string): Promise<void>;
   showSpotlight(): Promise<void>;
   beginDictation(): Promise<void>;
   closeSpotlight(): Promise<void>;
@@ -720,7 +732,7 @@ export interface VoxlyApi {
   setShortcutPreferences(
     enabled: boolean,
     mode: "hold" | "toggle",
-    accelerator: string,
+    presetId: VoiceShortcutPresetId,
     rewriteAccelerator?: string,
   ): Promise<void>;
   setShortcutOverlayEditable(editable: boolean): Promise<void>;
@@ -754,7 +766,7 @@ export interface VoxlyApi {
   onMeetingsChanged(callback: () => void): () => void;
   onMeetingDetailRequested(callback: (meetingId: string) => void): () => void;
   pasteText(sessionId: string, text: string): Promise<PasteResult>;
-  autoInsertShortcutResult(sessionId: string, text: string): Promise<ShortcutAutoInsertResult>;
+  autoInsertShortcutResult(sessionId: string, text: string, kind?: "prompt"): Promise<ShortcutAutoInsertResult>;
   reportMeetingPromptSize(size: { width: number; height: number }): void;
   copyText(text: string): Promise<void>;
   getForegroundAppName(): Promise<string | null>;

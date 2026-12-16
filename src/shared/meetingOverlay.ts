@@ -33,9 +33,9 @@ export function computeMeetingPromptBounds(
     : kind === "reminder"
       ? { min: 320, max: 540 }
       : kind === "meeting-feedback"
-        ? { min: 340, max: 460 }
+        ? { min: 220, max: 360 }
       : kind === "recording"
-        ? { min: 180, max: 280 }
+        ? { min: 160, max: 240 }
         : { min: 200, max: 360 };
   const width = Math.min(
     Math.max(1, Math.floor(workArea.width)),

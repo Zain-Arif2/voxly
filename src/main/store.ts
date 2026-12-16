@@ -8,6 +8,7 @@ import {
   MEETING_DETECTION_APPS,
 } from "../shared/contracts.ts";
 import { getGuideById, isValidGuideStep } from "../shared/guides.ts";
+import { normalizeVoiceShortcutPreset } from "../shared/voiceShortcuts.ts";
 import type {
   AssistantIntent,
   Conversation,
@@ -108,6 +109,7 @@ const SCHEMA = `
     web_speech_preview_enabled INTEGER NOT NULL DEFAULT 0,
     web_speech_preview_consent_granted INTEGER NOT NULL DEFAULT 0,
     insert_results_automatically INTEGER NOT NULL DEFAULT 1,
+    prompt_results_auto_insert INTEGER NOT NULL DEFAULT 0,
     auto_create_gmail_draft INTEGER NOT NULL DEFAULT 0,
     gmail_auto_draft_consent_granted INTEGER NOT NULL DEFAULT 0,
     gmail_auto_draft_consent_declined INTEGER NOT NULL DEFAULT 0,
@@ -718,6 +720,43 @@ export class LocalSqliteStore {
     await this.appendHistory(entry, accountWorkspaceKey(identity));
   }
 
+  async saveShortcutAssistantConversation(
+    conversation: Conversation,
+    expectedAccountKey: string | null,
+  ): Promise<void> {
+    await this.initialize();
+    const activeKey = this.getActiveAccountKey();
+    if (!activeKey || activeKey !== expectedAccountKey) {
+      throw new Error("The shortcut conversation belongs to a different signed-in account.");
+    }
+    if (!isConversation(conversation) || conversation.messages.length !== 2 ||
+        conversation.messages[0].role !== "user" ||
+        conversation.messages[1].role !== "assistant") {
+      throw new Error("The shortcut conversation is invalid.");
+    }
+    this.transaction(() => {
+      const database = this.getDatabase();
+      const inserted = database.prepare(
+        "INSERT INTO conversations (id, title, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+      ).run(conversation.id, conversation.title, conversation.updatedAt);
+      if (Number(inserted.changes) === 0) return;
+      const insertMessage = database.prepare(`
+        INSERT INTO messages (id, conversation_id, role, content, created_at, position)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      conversation.messages.forEach((message, position) => {
+        insertMessage.run(
+          message.id,
+          conversation.id,
+          message.role,
+          message.content,
+          message.createdAt,
+          position,
+        );
+      });
+    });
+  }
+
   async clearHistory(filter: HistoryFilter, identity: AccountWorkspaceIdentity | null): Promise<void> {
     await this.initialize();
     const activeKey = this.getActiveAccountKey();
@@ -804,7 +843,7 @@ export class LocalSqliteStore {
     this.database.exec(SCHEMA);
     const versionRow = this.database.prepare("PRAGMA user_version").get();
     const schemaVersion = versionRow ? requiredNumber(versionRow, "user_version") : 0;
-    if (schemaVersion > 18) {
+    if (schemaVersion > 20) {
       throw new Error(`The local SQLite database schema version ${schemaVersion} is newer than Voxly supports.`);
     }
     if (schemaVersion < 2) {
@@ -962,6 +1001,25 @@ export class LocalSqliteStore {
       this.transaction(() => {
         this.ensureSettingsColumn("show_meeting_summary_ready_card", "INTEGER NOT NULL DEFAULT 1");
         this.database?.exec("PRAGMA user_version = 18");
+      });
+    }
+    if (schemaVersion < 19) {
+      this.transaction(() => {
+        const settings = this.database?.prepare(
+          "SELECT shortcut_accelerator FROM profile_and_settings WHERE id = 1",
+        ).get();
+        if (settings) {
+          this.database?.prepare(
+            "UPDATE profile_and_settings SET shortcut_accelerator = ? WHERE id = 1",
+          ).run(normalizeVoiceShortcutPreset(settings.shortcut_accelerator));
+        }
+        this.database?.exec("PRAGMA user_version = 19");
+      });
+    }
+    if (schemaVersion < 20) {
+      this.transaction(() => {
+        this.ensureSettingsColumn("prompt_results_auto_insert", "INTEGER NOT NULL DEFAULT 0");
+        this.database?.exec("PRAGMA user_version = 20");
       });
     }
     await this.migrateLegacyJson();
@@ -1159,10 +1217,10 @@ export class LocalSqliteStore {
         calendar_connect_banner_dismissed, microphone_permission, notifications,
         meeting_detection_enabled, meeting_detection_watched_apps_json,
         meeting_reminders_enabled, meeting_reminder_lead_minutes, show_meeting_summary_ready_card, writing_styles_json,
-        insert_results_automatically, auto_create_gmail_draft,
+        insert_results_automatically, prompt_results_auto_insert, auto_create_gmail_draft,
         gmail_auto_draft_consent_granted, gmail_auto_draft_consent_declined, integration_google_calendar,
         integration_slack, integration_gmail
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         authenticated = excluded.authenticated,
         authentication_provider = excluded.authentication_provider,
@@ -1191,6 +1249,7 @@ export class LocalSqliteStore {
         meeting_recording_consent_granted = excluded.meeting_recording_consent_granted,
         calendar_connect_banner_dismissed = excluded.calendar_connect_banner_dismissed,
         insert_results_automatically = excluded.insert_results_automatically,
+        prompt_results_auto_insert = excluded.prompt_results_auto_insert,
         auto_create_gmail_draft = excluded.auto_create_gmail_draft,
         gmail_auto_draft_consent_granted = excluded.gmail_auto_draft_consent_granted,
         gmail_auto_draft_consent_declined = excluded.gmail_auto_draft_consent_declined,
@@ -1224,7 +1283,7 @@ export class LocalSqliteStore {
       asSqlBoolean(preferences.popupSoundsEnabled),
       asSqlBoolean(preferences.holdToTalkEnabled),
       preferences.shortcutMode,
-      preferences.shortcutAccelerator,
+      normalizeVoiceShortcutPreset(preferences.shortcutAccelerator),
       asSqlBoolean(preferences.appAwareToneEnabled ?? true),
       preferences.rewriteShortcutAccelerator ?? "",
       asSqlBoolean(preferences.rewriteSelectionConsentGranted ?? false),
@@ -1241,6 +1300,7 @@ export class LocalSqliteStore {
       asSqlBoolean(preferences.showMeetingSummaryReadyCard ?? true),
       JSON.stringify(preferences.writingStyles),
       asSqlBoolean(preferences.insertResultsAutomatically ?? true),
+      asSqlBoolean(preferences.promptResultsAutoInsert ?? false),
       asSqlBoolean(preferences.autoCreateGmailDraft ?? false),
       asSqlBoolean(preferences.gmailAutoDraftConsentGranted ?? false),
       asSqlBoolean(preferences.gmailAutoDraftConsentDeclined ?? false),
@@ -1497,13 +1557,18 @@ export class LocalSqliteStore {
       popupSoundsEnabled: sqlBoolean(settings, "popup_sounds_enabled"),
       holdToTalkEnabled: sqlBoolean(settings, "hold_to_talk_enabled"),
       shortcutMode: requiredString(settings, "shortcut_mode") === "toggle" ? "toggle" : "hold",
-      shortcutAccelerator: requiredString(settings, "shortcut_accelerator"),
+      shortcutAccelerator: normalizeVoiceShortcutPreset(
+        requiredString(settings, "shortcut_accelerator"),
+      ),
       appAwareToneEnabled: sqlBoolean(settings, "app_aware_tone_enabled"),
       rewriteShortcutAccelerator: requiredString(settings, "rewrite_shortcut_accelerator"),
       rewriteSelectionConsentGranted: sqlBoolean(settings, "rewrite_selection_consent_granted"),
       webSpeechPreviewEnabled: sqlBoolean(settings, "web_speech_preview_enabled"),
       webSpeechPreviewConsentGranted: sqlBoolean(settings, "web_speech_preview_consent_granted"),
       insertResultsAutomatically: sqlBoolean(settings, "insert_results_automatically"),
+      promptResultsAutoInsert: settings.prompt_results_auto_insert === undefined
+        ? false
+        : sqlBoolean(settings, "prompt_results_auto_insert"),
       autoCreateGmailDraft: sqlBoolean(settings, "auto_create_gmail_draft"),
       gmailAutoDraftConsentGranted: sqlBoolean(settings, "gmail_auto_draft_consent_granted"),
       gmailAutoDraftConsentDeclined: sqlBoolean(settings, "gmail_auto_draft_consent_declined"),
@@ -1822,6 +1887,7 @@ function sanitizeLegacyWorkspace(workspace: WorkspaceState): WorkspaceState {
       meetingRecordingConsentGranted: workspace.preferences.meetingRecordingConsentGranted ?? false,
       calendarConnectBannerDismissed: workspace.preferences.calendarConnectBannerDismissed ?? false,
       insertResultsAutomatically: workspace.preferences.insertResultsAutomatically ?? true,
+      promptResultsAutoInsert: workspace.preferences.promptResultsAutoInsert ?? false,
       autoCreateGmailDraft: workspace.preferences.autoCreateGmailDraft ?? false,
       gmailAutoDraftConsentGranted: workspace.preferences.gmailAutoDraftConsentGranted ?? false,
       gmailAutoDraftConsentDeclined: workspace.preferences.gmailAutoDraftConsentDeclined ?? false,
@@ -1864,6 +1930,7 @@ function normalizeStoredWorkspace(workspace: WorkspaceState): WorkspaceState {
       meetingReminderLeadMinutes: normalizeLeadMinutes(workspace.preferences.meetingReminderLeadMinutes),
       showMeetingSummaryReadyCard: workspace.preferences.showMeetingSummaryReadyCard ?? true,
       insertResultsAutomatically: workspace.preferences.insertResultsAutomatically ?? true,
+      promptResultsAutoInsert: workspace.preferences.promptResultsAutoInsert ?? false,
       autoCreateGmailDraft: workspace.preferences.autoCreateGmailDraft ?? false,
       gmailAutoDraftConsentGranted: workspace.preferences.gmailAutoDraftConsentGranted ?? false,
       gmailAutoDraftConsentDeclined: workspace.preferences.gmailAutoDraftConsentDeclined ?? false,
@@ -1908,6 +1975,8 @@ function isWorkspaceState(value: unknown): value is WorkspaceState {
       typeof preferences.calendarConnectBannerDismissed === "boolean") &&
     (preferences.insertResultsAutomatically === undefined ||
       typeof preferences.insertResultsAutomatically === "boolean") &&
+    (preferences.promptResultsAutoInsert === undefined ||
+      typeof preferences.promptResultsAutoInsert === "boolean") &&
     (preferences.autoCreateGmailDraft === undefined ||
       typeof preferences.autoCreateGmailDraft === "boolean") &&
     (preferences.gmailAutoDraftConsentGranted === undefined ||
@@ -2102,12 +2171,14 @@ function isHistoryEntry(value: unknown): value is HistoryEntry {
 
 function isAssistantIntent(value: unknown): value is AssistantIntent {
   return typeof value === "string" && [
+    "greeting",
     "email_draft",
     "short_message",
     "document",
     "rewrite",
     "summary",
     "code_prompt",
+    "prompt_request",
     "capabilities",
     "question",
   ].includes(value);

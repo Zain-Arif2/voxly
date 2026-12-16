@@ -983,6 +983,39 @@ body { background: var(--canvas); color: var(--ink); }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
+.shortcut-overlay--greeting .shortcut-overlay-header {
+  justify-content: space-between;
+}
+
+.shortcut-overlay--greeting .shortcut-overlay-result-footer {
+  display: none;
+}
+
+.shortcut-overlay-assistant-copy {
+  width: 28px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #f7f5ef;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.shortcut-overlay-assistant-copy:hover:not(:disabled) {
+  background: rgba(255,255,255,.12);
+}
+
+.shortcut-overlay-assistant-copy:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
 @media (max-width: 650px) {
   .shortcut-binding-row { grid-template-columns: 1fr; }
   .shortcut-binding-control { width: 100%; }
@@ -3538,6 +3571,109 @@ body:has(.shortcut-overlay) { overflow: hidden; }
   }
 }
 
+.meeting-prompt-card--meeting-feedback {
+  width: max-content;
+  min-width: 0;
+  max-width: min(360px, calc(100vw - 24px));
+  margin-inline: auto;
+}
+.meeting-prompt-card--meeting-feedback .meeting-notch-surface {
+  width: max-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding: 12px 16px;
+  box-sizing: border-box;
+}
+.meeting-prompt-card--meeting-feedback .meeting-feedback-content {
+  width: max-content;
+  max-width: 100%;
+  justify-items: center;
+  margin-inline: auto;
+  text-align: center;
+}
+.meeting-prompt-card--meeting-feedback .meeting-feedback-copy {
+  width: max-content;
+  max-width: 100%;
+  justify-items: center;
+  text-align: center;
+}
+.meeting-prompt-card--meeting-feedback .meeting-feedback-title {
+  width: max-content;
+  max-width: 100%;
+}
+.meeting-prompt-card--meeting-feedback .meeting-feedback-actions {
+  justify-content: center;
+  margin-inline: auto;
+}
+
+.app-back-button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.app-back-button:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.app-back-button:focus-visible,
+.shortcut-binding-row select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.conversations-page-heading {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.conversations-page-heading > .app-back-button {
+  justify-self: start;
+}
+
+.conversations-page-heading .page-intro {
+  min-width: 0;
+}
+
+.shortcut-binding-row > select {
+  width: min(100%, 260px);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-keyboard-hint {
+  display: block;
+  margin: 5px 4px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+@media (max-width: 760px) {
+  .conversations-page-heading .page-intro {
+    align-items: flex-start;
+  }
+
+  .conversations-page-heading .page-intro > button {
+    align-self: flex-start;
+    max-width: 100%;
+  }
+}
+
 html:has(.meeting-prompt-card),
 body:has(.meeting-prompt-card),
 body:has(.meeting-prompt-card) #root {
@@ -5234,7 +5370,7 @@ html:has(.meeting-prompt-card) #root {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 0;
   color: #c1c1c1;
   font-size: 11px;
 }
@@ -5265,13 +5401,13 @@ html:has(.meeting-prompt-card) #root {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 6px 12px;
+  gap: 5px;
+  padding: 4px 7px;
   border: 1px solid rgba(255,255,255,.22);
   border-radius: 8px;
   background: rgba(255,255,255,.08);
   color: #f7f5ef;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -5281,8 +5417,12 @@ html:has(.meeting-prompt-card) #root {
 .shortcut-overlay--result .shortcut-overlay-result-actions > .shortcut-overlay-copy {
   width: auto;
   min-width: 0;
-  font-size: 12px;
+  font-size: 11px;
   color: #f1d86a;
+}
+.shortcut-overlay--result .shortcut-overlay-result-actions > .shortcut-overlay-copy svg {
+  width: 13px;
+  height: 13px;
 }
 
 .shortcut-overlay--result .shortcut-overlay-result-actions > button:hover:not(:disabled) {
@@ -5318,8 +5458,8 @@ html:has(.meeting-prompt-card) #root {
 
 .shortcut-overlay--result {
   width: 100%;
-  min-width: 320px;
-  max-width: 680px;
+  min-width: 190px;
+  max-width: 500px;
   transition: width 140ms ease, height 140ms ease;
 }
 
@@ -5334,7 +5474,112 @@ html:has(.meeting-prompt-card) #root {
 }
 
 .shortcut-overlay--notice .shortcut-overlay-error {
-  color: #e7e4dc;
+  position: absolute;
+  z-index: 4;
+  top: 12px;
+  left: 50%;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(320px, calc(100vw - 16px));
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  overflow: visible;
+  border: 1px solid var(--accent-strong);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  transform: translateX(-50%);
+  animation: notch-notice-enter 180ms ease-out both;
+}
+.shortcut-overlay--error.shortcut-overlay--notice::before {
+  display: none !important;
+}
+.shortcut-overlay--error.shortcut-overlay--notice:not(.shortcut-overlay--no-glow) .shortcut-overlay-error {
+  border-radius: 9999px;
+  box-shadow: 0 4px 10px -3px color-mix(in srgb, var(--accent-strong) 26%, transparent);
+}
+.shortcut-overlay--notice .shortcut-overlay-header,
+.shortcut-overlay--notice .shortcut-overlay-state {
+  display: none;
+}
+.shortcut-overlay--notice.shortcut-overlay--dismissing {
+  animation: none;
+}
+.shortcut-overlay--notice .shortcut-overlay-error > svg {
+  box-sizing: content-box;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  color: var(--accent-text);
+}
+.shortcut-overlay--notice .shortcut-overlay-error-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.shortcut-overlay--notice .shortcut-overlay-error p {
+  overflow: visible;
+  margin: 0;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.shortcut-overlay--notice .shortcut-overlay-error small {
+  color: color-mix(in srgb, var(--accent-text) 68%, transparent);
+  font-size: 11px;
+  line-height: 13px;
+  white-space: nowrap;
+}
+.shortcut-overlay--error:not(.shortcut-overlay--notice) .shortcut-overlay-error {
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(320px, calc(100vw - 16px));
+  min-height: 0;
+  gap: 10px;
+  padding: 10px 16px;
+}
+.shortcut-overlay--error:not(.shortcut-overlay--notice) .shortcut-overlay-error > svg {
+  box-sizing: content-box;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+}
+.shortcut-overlay--error:not(.shortcut-overlay--notice) .shortcut-overlay-error-copy {
+  min-width: 0;
+}
+.shortcut-overlay--error:not(.shortcut-overlay--notice) .shortcut-overlay-error p {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 14px;
+}
+.shortcut-overlay--notice.shortcut-overlay--dismissing .shortcut-overlay-error {
+  animation: notch-notice-exit 180ms ease-in both;
+}
+@keyframes notch-notice-enter {
+  from { opacity: 0; transform: translate(-50%, -5px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@keyframes notch-notice-exit {
+  from { opacity: 1; transform: translate(-50%, 0); }
+  to { opacity: 0; transform: translate(-50%, -5px); }
+}
+/* Real failures retain the attention treatment, with the icon only in the message row. */
+.shortcut-overlay--error .shortcut-overlay-header {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .shortcut-overlay--notice .shortcut-overlay-error {
+    animation-duration: .01ms;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -5421,14 +5666,14 @@ body:has(.meeting-prompt-card) #root {
 }
 
 .meeting-prompt-card--recording-meeting {
-  min-width: 180px;
-  max-width: 280px;
+  min-width: 160px;
+  max-width: 240px;
 }
 
 .meeting-prompt-card--recording-meeting .meeting-notch-surface {
   width: 100%;
   min-height: 36px;
-  padding: 5px 10px;
+  padding: 5px 8px;
 }
 
 .meeting-prompt-card--recording-meeting .meeting-prompt-row {
@@ -5437,12 +5682,13 @@ body:has(.meeting-prompt-card) #root {
 }
 
 .meeting-prompt-card--recording-meeting .meeting-prompt-recording {
-  width: 100%;
-  justify-content: space-between;
+  width: max-content;
+  justify-content: center;
+  gap: 8px;
 }
 
 .meeting-prompt-card--recording-meeting .meeting-prompt-recording .meeting-prompt-actions {
-  gap: 8px;
+  gap: 6px;
 }
 
 .meeting-prompt-card--recording-meeting .meeting-prompt-recording .button {
@@ -5608,15 +5854,15 @@ body:has(.meeting-prompt-card) #root {
 
 .meeting-prompt-card--meeting-feedback {
   width: max-content;
-  min-width: 340px;
-  max-width: 460px;
+  min-width: 220px;
+  max-width: 340px;
 }
 
 .meeting-prompt-card--meeting-feedback .meeting-notch-surface {
   width: 100%;
-  max-width: 460px;
+  max-width: 340px;
   min-height: 0;
-  padding: 12px 16px 14px;
+  padding: 12px 14px 14px;
   box-sizing: border-box;
 }
 
@@ -6803,6 +7049,13 @@ summary:focus-visible,
   margin-bottom: var(--field-gap);
 }
 
+/* Keep grouped meeting rows compact instead of stretching sparse cards across the page. */
+.meeting-groups {
+  width: 100%;
+  max-width: 920px;
+  justify-self: start;
+}
+
 .meeting-list-row {
   padding: var(--space-3) var(--space-2);
 }
@@ -7558,4 +7811,46 @@ summary:focus-visible,
   .guide-progress-ring-fill {
     transition: none;
   }
+}
+
+/* Final sidebar theme-icon contrast override; keep it after all theme rules. */
+.sidebar-bottom .sidebar-theme-toggle .sidebar-theme-icon {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.sidebar-bottom .sidebar-theme-toggle .sidebar-theme-icon svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  opacity: 1;
+}
+
+/* Keep Meetings overview cards at a readable centered measure on wide windows. */
+.meetings-page-content > .calendar-upcoming-panel,
+.meetings-page-content > .meeting-groups {
+  width: min(100%, 920px);
+  max-width: 920px;
+  margin-inline: auto;
+  justify-self: center;
+  align-self: center;
+}
+.meetings-page-content > .meeting-groups .meeting-date-group,
+.meetings-page-content > .meeting-groups .meeting-list.card {
+  width: 100%;
+  max-width: 100%;
+}
+
+/* Match each meeting list card to the centered Google Calendar panel width. */
+.meetings-page-content .calendar-upcoming-panel,
+.meetings-page-content .meeting-groups,
+.meetings-page-content .meeting-list.card {
+  width: min(100%, 920px) !important;
+  max-width: 920px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+.meetings-page-content .meeting-date-group {
+  width: 100%;
+  max-width: 100%;
 }

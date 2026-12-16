@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 const target = process.argv[2];
+const configPath = process.argv[3];
 if (process.platform !== "win32" || !["nsis", "dir"].includes(target)) {
   throw new Error("Windows packaging requires Windows and target 'nsis' or 'dir'.");
 }
@@ -29,7 +30,11 @@ const drive = `${letter}:`;
 if (!run("subst.exe", [drive, resolve(root)])) process.exit(process.exitCode);
 try {
   const builder = `${drive}\\node_modules\\.bin\\electron-builder.cmd`;
-  run("cmd.exe", ["/d", "/s", "/c", `cd /d ${drive}\\ && ${builder} --win ${target}`]);
+  const configArg = configPath ? ` --config ${configPath}` : "";
+  const packaged = run("cmd.exe", ["/d", "/s", "/c", `cd /d ${drive}\\ && ${builder} --win ${target}${configArg}`]);
+  if (packaged) {
+    run(process.execPath, [join(root, "scripts", "check-normal-package.mjs")]);
+  }
 } finally {
   run("subst.exe", [drive, "/d"]);
 }

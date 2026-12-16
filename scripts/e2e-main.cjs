@@ -77,6 +77,8 @@ globalThis.fetch = async (input, init = {}) => {
       E2E_EMAIL: "arifzain2499 at gmail dot com hello ki email likho",
       E2E_LONG_LIST: "What are 10 useful tips for staying focused?",
       E2E_CAPABILITIES: "What can Voxly do for me?",
+      E2E_PROMPT_REQUEST: "Write me a prompt to make the copy button smaller",
+      E2E_GREETING: "Hello",
       E2E_SILENT: "Preserve names, and",
       E2E_MEETING_BUSY: "Hello",
       E2E_MEETING_SHORT: "Hello",
@@ -95,8 +97,13 @@ globalThis.fetch = async (input, init = {}) => {
     const request = typeof init.body === "string" ? JSON.parse(init.body) : {};
     const isStructured = request.response_format?.type === "json_object";
     const userText = request.messages?.findLast?.((message) => message.role === "user")?.content ?? "";
+    const systemText = request.messages?.find?.((message) => message.role === "system")?.content ?? "";
+    const isVoicePrompt = systemText.includes("Turn only the user's request into one concise, cohesive, ready-to-paste paragraph prompt.");
     const isMeetingSummary = userText.includes("Summarize the meeting using only the transcript below.");
     if (isMeetingSummary) await new Promise((resolve) => setTimeout(resolve, 6000));
+    if (!isMeetingSummary && userText.includes("E2E_CONVERSATION_SEND")) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
     const content = isMeetingSummary
       ? JSON.stringify({
           title: "SQLite Migration Plan Review",
@@ -106,6 +113,15 @@ globalThis.fetch = async (input, init = {}) => {
           actionItems: [{ task: "Prepare migration tests by Friday.", owner: "Arif" }],
           openQuestions: [],
           noteOnTranscriptQuality: "",
+        })
+      : isVoicePrompt
+      ? JSON.stringify({
+          goal: "Make the copy button smaller.",
+          context: "The user wants a smaller copy button.",
+          requirements: "Reduce the button size.",
+          constraints: "",
+          doneWhen: "The button is visibly smaller.",
+          assumption: "No file or component names were provided; keep those choices open.",
         })
       : isStructured
       ? JSON.stringify({

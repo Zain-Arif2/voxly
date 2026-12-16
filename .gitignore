@@ -2,6 +2,9 @@ node_modules/
 dist/
 out/
 release/
+.build-env/
+bundled.env
+*.bundled.env
 *.db
 *.sqlite
 *.sqlite3
@@ -13,3 +16,14 @@ logs/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+release/
+.build-env/
+*.zip
+
+release/
+.build-env/
+*.zip
+
+Voxly Setup*
+*.exe

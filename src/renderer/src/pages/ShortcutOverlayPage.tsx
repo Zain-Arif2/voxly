@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, CircleAlert, Copy, ExternalLink, LoaderCircle, Mic2, RotateCcw, X } from "lucide-react";
+import { AudioLines, Check, CircleAlert, ClipboardPaste, Copy, ExternalLink, Info, LoaderCircle, X } from "lucide-react";
 import type {
   AssistantResult,
   GmailEmailDraft,
   NotchOverlayState,
   NotchSettings,
   ShortcutEvent,
+  VoiceMode,
 } from "../../../shared/contracts";
 import { playAudioCue } from "../audioCues";
 import { useApp } from "../state/AppContext";
@@ -15,12 +16,13 @@ import { PausableCountdown } from "../../../shared/pausableCountdown";
 import { parseAssistantMarkdown, stripAssistantMarkdown } from "../../../shared/assistantMarkdown";
 import type { AssistantMarkdownInline } from "../../../shared/assistantMarkdown";
 import { computeContentFitWidth } from "../../../shared/voiceSafety";
+import { getVoiceShortcutPreset } from "../../../shared/voiceShortcuts";
 
 type OverlayPhase = "idle" | "listening" | "processing" | "result" | "error";
 const PLAIN_RESULT_AUTO_DISMISS_MS = 20_000;
 const ACTION_RESULT_AUTO_DISMISS_MS = 120_000;
 const RESULT_EXIT_ANIMATION_MS = 220;
-const NO_SPEECH_NOTICE_MS = 2_000;
+const NO_SPEECH_NOTICE_MS = 1_500;
 
 export function ShortcutOverlayPage() {
   const { state, updatePreferences } = useApp();
@@ -28,6 +30,7 @@ export function ShortcutOverlayPage() {
   const [transcript, setTranscript] = useState("");
   const [interim, setInterim] = useState("");
   const [resultText, setResultText] = useState("");
+  const [resultMode, setResultMode] = useState<VoiceMode>("dictation");
   const [assistantResult, setAssistantResult] = useState<AssistantResult | null>(null);
   const [resultMessage, setResultMessage] = useState("");
   const [resultSessionId, setResultSessionId] = useState<string | null>(null);
@@ -36,6 +39,7 @@ export function ShortcutOverlayPage() {
   const [googleAccountEmail, setGoogleAccountEmail] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const [isPromptPasteBusy, setIsPromptPasteBusy] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [isStreamingAssistant, setIsStreamingAssistant] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -46,7 +50,6 @@ export function ShortcutOverlayPage() {
   const [countdownMs, setCountdownMs] = useState(PLAIN_RESULT_AUTO_DISMISS_MS);
   const [resultHeight, setResultHeight] = useState(96);
   const [resultWidth, setResultWidth] = useState(320);
-  const [isNoSpeechNotice, setIsNoSpeechNotice] = useState(false);
   const [countdownClock] = useState(() => new PausableCountdown(PLAIN_RESULT_AUTO_DISMISS_MS));
   const [notchSettings, setNotchSettings] = useState<NotchSettings>(() => ({
     enabled: state.preferences.notchEnabled,
@@ -85,12 +88,11 @@ export function ShortcutOverlayPage() {
       setPhase("idle");
       setTranscript("");
       setInterim("");
-      setIsNoSpeechNotice(false);
       setResultText("");
+      setResultMode("dictation");
       setAssistantResult(null);
       setResultMessage("");
       setErrorMessage("");
-      setIsNoSpeechNotice(false);
       setIsExpanded(false);
       setIsExpandable(false);
       setIsResultHovered(false);
@@ -116,7 +118,7 @@ export function ShortcutOverlayPage() {
     webSpeechPreviewEnabled: state.preferences.webSpeechPreviewEnabled ?? false,
     webSpeechPreviewConsentGranted: state.preferences.webSpeechPreviewConsentGranted ?? false,
   });
-  const shortcutLabel = state.preferences.shortcutAccelerator.replace(/Control/g, "Ctrl");
+  const shortcutLabel = getVoiceShortcutPreset(state.preferences.shortcutAccelerator).label;
   const assistantOutput = assistantResult?.email
     ? formatEmailDraft(
         assistantResult.email.to,
@@ -124,6 +126,9 @@ export function ShortcutOverlayPage() {
         assistantResult.email.body,
       )
     : stripAssistantMarkdown(assistantResult?.text ?? resultText);
+  const isAssistantResult = phase === "result" && assistantResult !== null;
+  const isGreetingResult = isAssistantResult && assistantResult?.intent === "greeting";
+  const isNoSpeechNotice = phase === "error" && errorMessage === "Didn't catch that. Try speaking a little longer.";
 
   const playStartCue = useCallback(async () => {
     try {
@@ -151,12 +156,10 @@ export function ShortcutOverlayPage() {
       if (result.noSpeech) {
         setAssistantResult(null);
         setErrorMessage("Didn't catch that. Try speaking a little longer.");
-        setIsNoSpeechNotice(true);
         setAudioLevel(0);
         setPhase("error");
         return;
       }
-      setIsNoSpeechNotice(false);
       let isGmailConnected = false;
       let connectedEmail: string | null = null;
       if (result.assistantResult?.intent === "email_draft") {
@@ -175,6 +178,7 @@ export function ShortcutOverlayPage() {
       setIsStreamingAssistant(false);
       setAssistantResult(result.assistantResult ?? null);
       setResultText(result.outputText);
+      setResultMode(result.mode);
       setResultSessionId(sessionId);
       setAudioLevel(0);
       if (result.assistantResult?.email) {
@@ -201,9 +205,15 @@ export function ShortcutOverlayPage() {
           setGmailConsentOpen(true);
         }
       }
-      const pasteResult = await window.voxly.autoInsertShortcutResult(sessionId, result.outputText);
-      if (!result.assistantResult?.email) {
-        setResultMessage(pasteResult.message);
+      if (result.assistantResult?.intent === "greeting") {
+        setResultMessage("");
+      } else {
+      const pasteResult = await window.voxly.autoInsertShortcutResult(
+        sessionId,
+        result.outputText,
+        result.mode === "prompt" ? "prompt" : undefined,
+      );
+        if (!result.assistantResult?.email) setResultMessage(pasteResult.message);
       }
       if (result.assistantResult) {
         setIsExpanded(true);
@@ -215,7 +225,7 @@ export function ShortcutOverlayPage() {
       }
       setIsExpanded(false);
       setIsExpandable(false);
-      resetResultCountdown(PLAIN_RESULT_AUTO_DISMISS_MS);
+      resetResultCountdown(result.mode === "prompt" ? ACTION_RESULT_AUTO_DISMISS_MS : PLAIN_RESULT_AUTO_DISMISS_MS);
       setPhase("result");
     } catch (error) {
       processingSessionRef.current = null;
@@ -238,6 +248,7 @@ export function ShortcutOverlayPage() {
       setTranscript("");
       setInterim("");
       setResultText("");
+      setResultMode("dictation");
       setAssistantResult(null);
       setResultMessage("");
       setResultSessionId(null);
@@ -356,11 +367,21 @@ export function ShortcutOverlayPage() {
   useEffect(() => {
     if (phase === "error") {
       const timer = window.setTimeout(() => {
-        setPhase("idle");
-        setIsNoSpeechNotice(false);
-        void window.voxly.hideShortcutOverlay("error-timeout").catch((error: unknown) => {
-          console.error("Could not collapse the failed notch.", error);
-        });
+        if (isNoSpeechNotice) {
+          setIsDismissing(true);
+          window.setTimeout(() => {
+            setPhase("idle");
+            setIsDismissing(false);
+            void window.voxly.hideShortcutOverlay("error-timeout").catch((error: unknown) => {
+              console.error("Could not collapse the failed notch.", error);
+            });
+          }, 180);
+        } else {
+          setPhase("idle");
+          void window.voxly.hideShortcutOverlay("error-timeout").catch((error: unknown) => {
+            console.error("Could not collapse the failed notch.", error);
+          });
+        }
       }, isNoSpeechNotice ? NO_SPEECH_NOTICE_MS : 3_000);
       return () => window.clearTimeout(timer);
     }
@@ -424,7 +445,7 @@ export function ShortcutOverlayPage() {
             contentWidth: naturalContentWidth,
             actionsWidth: naturalActions.scrollWidth,
             horizontalPadding: 36,
-          });
+          }, 190, 500);
           return current === next ? current : next;
         });
         naturalRoot.remove();
@@ -494,10 +515,23 @@ export function ShortcutOverlayPage() {
     try {
       await window.voxly.copyText(assistantOutput);
       setCopyState("copied");
-      if (assistantResult) dismissResult("action-complete");
+      if (assistantResult && assistantResult.intent !== "greeting") dismissResult("action-complete");
     } catch (error) {
       console.error("Could not copy the shortcut result.", error);
       setCopyState("error");
+    }
+  }
+
+  async function pastePromptHere() {
+    if (!resultSessionId || !assistantOutput.trim() || isPromptPasteBusy) return;
+    setIsPromptPasteBusy(true);
+    try {
+      const result = await window.voxly.pasteText(resultSessionId, assistantOutput);
+      setResultMessage(result.message);
+    } catch {
+      setResultMessage("The prompt could not be inserted. Use Copy to keep it ready.");
+    } finally {
+      setIsPromptPasteBusy(false);
     }
   }
 
@@ -601,25 +635,6 @@ export function ShortcutOverlayPage() {
     }
   }
 
-  async function regenerateResult() {
-    if (!resultSessionId) return;
-    setIsAssistantActionBusy(true);
-    setResultMessage("Generating another version…");
-    try {
-      const regenerated = await window.voxly.regenerateAssistantResult(resultSessionId);
-      setAssistantResult(regenerated);
-      setResultText(regenerated.text);
-      setCopyState("idle");
-      setResultMessage(regenerated.email?.compositionError ?? "Regenerated, use Copy to paste it");
-      resetResultCountdown();
-    } catch (error) {
-      console.error("Could not regenerate the assistant result.", error);
-      setResultMessage(error instanceof Error ? error.message : "Could not regenerate the result.");
-    } finally {
-      setIsAssistantActionBusy(false);
-    }
-  }
-
   async function hideOverlay() {
     try {
       await window.voxly.hideShortcutOverlay();
@@ -634,15 +649,15 @@ export function ShortcutOverlayPage() {
   return (
     <main
       ref={overlayRef}
-      className={`shortcut-overlay shortcut-overlay--${phase}${isNoSpeechNotice ? " shortcut-overlay--notice" : ""}${isExpanded ? " shortcut-overlay--expanded" : ""}${isDismissing ? " shortcut-overlay--dismissing" : ""}${notchSettings.glowEnabled ? "" : " shortcut-overlay--no-glow"}`}
+      className={`shortcut-overlay shortcut-overlay--${phase}${isGreetingResult ? " shortcut-overlay--greeting" : ""}${isNoSpeechNotice ? " shortcut-overlay--notice" : ""}${isExpanded ? " shortcut-overlay--expanded" : ""}${isDismissing ? " shortcut-overlay--dismissing" : ""}${notchSettings.glowEnabled ? "" : " shortcut-overlay--no-glow"}`}
       data-testid="shortcut-overlay"
       data-state={phase}
       role="status"
       aria-live="polite"
     >
-      <header ref={headerRef} className="shortcut-overlay-header">
+      {phase !== "error" && <header ref={headerRef} className="shortcut-overlay-header">
         <div className="shortcut-overlay-brand">
-          <span className="shortcut-overlay-mark"><Mic2 size={17} /></span>
+            <span className="shortcut-overlay-mark"><AudioLines size={17} /></span>
           <span>Voxly</span>
         </div>
         <span className="shortcut-overlay-mode">
@@ -653,7 +668,6 @@ export function ShortcutOverlayPage() {
           {phase === "processing" && <><LoaderCircle className="shortcut-overlay-spinner" size={15} /> Processing</>}
           {phase === "result" && isStreamingAssistant && <><LoaderCircle className="shortcut-overlay-spinner" size={15} /> Answering</>}
           {phase === "result" && !isStreamingAssistant && <><Check size={16} /> Ready</>}
-          {phase === "error" && <><CircleAlert size={16} /> Needs attention</>}
           {phase === "idle" && "Ready for your shortcut"}
         </div>
         <button
@@ -665,7 +679,19 @@ export function ShortcutOverlayPage() {
         >
           <X size={18} />
         </button>
-      </header>
+        {isAssistantResult && (
+          <button
+            className="shortcut-overlay-assistant-copy"
+            type="button"
+            onClick={() => void copyResult()}
+            aria-label={copyState === "copied" ? "Copied" : copyState === "error" ? "Copy failed" : "Copy result"}
+            title={copyState === "copied" ? "Copied" : "Copy result"}
+            disabled={!assistantOutput.trim()}
+          >
+            {copyState === "copied" ? <Check size={16} /> : <Copy size={16} />}
+          </button>
+        )}
+      </header>}
 
       {phase === "listening" && (
         <section className="shortcut-overlay-live">
@@ -803,7 +829,7 @@ export function ShortcutOverlayPage() {
                     {isExpanded ? "Collapse" : "Expand"}
                   </button>
                 )}
-                <button
+                {!assistantResult && <button
                   type="button"
                   className="shortcut-overlay-copy"
                   onClick={() => void copyResult()}
@@ -812,15 +838,15 @@ export function ShortcutOverlayPage() {
                 >
                   {copyState === "copied" ? <Check size={16} /> : <Copy size={16} />}
                   {copyState === "copied" ? "Copied" : copyState === "error" ? "Copy failed" : "Copy"}
-                </button>
-                {assistantResult && (
+                </button>}
+                {resultMode === "prompt" && (
                   <button
                     type="button"
                     className="shortcut-overlay-expand"
-                    onClick={() => void regenerateResult()}
-                    disabled={isAssistantActionBusy}
+                    onClick={() => void pastePromptHere()}
+                    disabled={isPromptPasteBusy || !assistantOutput.trim()}
                   >
-                    <RotateCcw size={13} /> Regenerate
+                    <ClipboardPaste size={15} /> {isPromptPasteBusy ? "Pasting…" : "Paste here"}
                   </button>
                 )}
               </div>
@@ -834,9 +860,12 @@ export function ShortcutOverlayPage() {
         </section>
       )}
       {phase === "error" && (
-        <section className="shortcut-overlay-error">
-          <CircleAlert size={16} />
-          <p>{errorMessage || capture.error || "Could not complete recording."}</p>
+        <section className="shortcut-overlay-error" role={isNoSpeechNotice ? "status" : "alert"}>
+          {isNoSpeechNotice ? <Info size={18} aria-hidden="true" /> : <CircleAlert size={16} aria-hidden="true" />}
+          <div className="shortcut-overlay-error-copy">
+            <p>{isNoSpeechNotice ? "No speech heard" : errorMessage || capture.error || "Could not complete recording."}</p>
+            {isNoSpeechNotice && <small>Try speaking a little longer</small>}
+          </div>
         </section>
       )}
     </main>

@@ -335,6 +335,39 @@ export const GUIDES: readonly GuideDefinition[] = [
       },
     ],
   },
+  {
+    id: "voice-coding-prompts",
+    estimatedMinutes: 1,
+    timeLabel: "1 MIN",
+    title: "Create coding prompts by voice",
+    summary: "Speak a prompt request and copy or insert the English result where you are working.",
+    icon: "mic",
+    tone: "tutorial-slate",
+    steps: [
+      {
+        id: "speak-prompt-request",
+        title: "Ask Voxly to write a prompt",
+        description: "Hold your Voxly shortcut and say a request such as “write me a prompt to make the copy button smaller.”",
+      },
+      {
+        id: "copy-or-paste-prompt",
+        title: "Copy or paste the result",
+        description: "Use Copy to keep the prompt on your clipboard, or Paste here to insert it at the cursor in the app you were using.",
+      },
+      {
+        id: "automatic-prompt-insertion",
+        title: "Choose automatic insertion",
+        description: "In Settings, enable Automatically insert voice prompts to insert each prompt at your previous cursor automatically.",
+        tryIt: {
+          label: "Try it",
+          route: "/settings",
+          tab: "general",
+          highlightTarget: "prompt-auto-insert",
+          toastHint: "Turn automatic voice prompt insertion on or off here.",
+        },
+      },
+    ],
+  },
 ] as const;
 
 export function getGuideById(guideId?: string | null): GuideDefinition | undefined {

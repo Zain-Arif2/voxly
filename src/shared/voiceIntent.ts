@@ -1,15 +1,17 @@
 import { isEmailDraftRequest } from "./emailDraft.ts";
 
-export type ShortcutIntent = "dictation" | "assistant";
+export type ShortcutIntent = "dictation" | "assistant" | "prompt";
 export type VoiceLanguage = "english" | "roman-urdu" | "urdu";
 export type ClassifiedAssistantIntent =
   | "dictation"
+  | "greeting"
   | "email_draft"
   | "short_message"
   | "document"
   | "rewrite"
   | "summary"
   | "code_prompt"
+  | "prompt_request"
   | "capabilities"
   | "question";
 
@@ -93,6 +95,14 @@ const codePatterns = [
   /(?:کوڈ|اسکرپٹ|پروگرام|بگ|ٹیکنیکل\s+پرومپٹ)\s*(?:لکھو|بناؤ|سمجھاؤ|درست\s+کرو)?/u,
 ];
 
+const promptRequestPatterns = [
+  /\b(?:write|make|create|give|generate)\s+(?:me\s+)?(?:(?:a|an|the)\s+)?prompt\b/i,
+  /\bprompt\s+(?:likh(?:\s+(?:o|do|de)|o|do|de)|bana(?:\s+(?:o|do)|o|do)|de\s+do)\b/i,
+  /\b(?:mujhe|mujhy|mujhay)\s+(?:(?:ek|aik)\s+)?prompt\s+(?:do|likh(?:o|do)|bana(?:o|do))\b/i,
+  /(?:\u067e\u0631\u0627\u0645\u067e\u0679)\s*(?:\u0644\u06a9\u06be(?:\u0648|\u062f\u0648)?|\u0628\u0646\u0627(?:\u0624|\u0624\u06ba)?|\u062f\u0648)/u,
+  /(?:\u0645\u062c\u06be\u06d2|\u0645\u062c\u06be\u06d0)\s*(?:\u0627\u06cc\u06a9\s+)?\u067e\u0631\u0627\u0645\u067e\u0679\s*\u062f\u0648/u,
+];
+
 const summaryPatterns = [
   /\b(?:summari[sz]e|summary|meeting\s+notes|notes\s+from|key\s+points|action\s+items)\b/i,
   /\b(?:make|write|create)\s+(?:me\s+)?(?:some\s+)?notes\b/i,
@@ -111,8 +121,10 @@ const questionPatterns = [
 export function classifyAssistantIntent(text: string): ClassifiedAssistantIntent {
   const request = text.trim();
   if (!request) return "dictation";
+  if (isStandaloneGreeting(request)) return "greeting";
   if (capabilityPatterns.some((pattern) => pattern.test(request))) return "capabilities";
   if (getAssistantAbilityQuestion(request)) return "question";
+  if (promptRequestPatterns.some((pattern) => pattern.test(request))) return "prompt_request";
   if (isEmailDraftRequest(request)) return "email_draft";
   if (rewritePatterns.some((pattern) => pattern.test(request))) return "rewrite";
   if (documentPatterns.some((pattern) => pattern.test(request))) return "document";
@@ -125,8 +137,21 @@ export function classifyAssistantIntent(text: string): ClassifiedAssistantIntent
   return "dictation";
 }
 
+export function isStandaloneGreeting(text: string): boolean {
+  const normalized = text.trim().toLocaleLowerCase().replace(/[.!?,;:…]+$/u, "").replace(/\s+/gu, " ");
+  return /^(?:hello|hi|hey|hey voxly|hello voxly|hi voxly|hi there|hey there|assalam(?:u)?\s+(?:o|wa)\s+alaikum|salam|salaam|assalamu alaikum|how are you|how's it going|how are things|what's up)$/u.test(normalized);
+}
+
+export function formatPersonalizedGreeting(profileName: string): string {
+  const firstName = profileName.trim().split(/\s+/u)[0] ?? "";
+  return firstName ? `Hello ${firstName}! How can I help you today?` : "Hello! How can I help you today?";
+}
+
 export function classifyShortcutIntent(text: string): ShortcutIntent {
-  return classifyAssistantIntent(text) === "dictation" ? "dictation" : "assistant";
+  const intent = classifyAssistantIntent(text);
+  if (intent === "dictation") return "dictation";
+  if (intent === "prompt_request") return "prompt";
+  return "assistant";
 }
 
 export function detectVoiceLanguage(text: string): VoiceLanguage {

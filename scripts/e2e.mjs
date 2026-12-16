@@ -35,6 +35,7 @@ function monitorPage(target) {
 async function launchApp() {
   const launchEnv = { ...process.env, VOXYLY_E2E_USER_DATA: userDataPath };
   delete launchEnv.ELECTRON_RUN_AS_NODE;
+  delete launchEnv.VOXYLY_SMOKE_USER_DATA;
   const instance = await electron.launch({
     executablePath: require("electron"),
     args: [launcherPath],
@@ -110,6 +111,7 @@ async function clickAndWaitForPageClose(target, buttonName) {
 
 async function installMeetingCaptureMocks(target) {
   await target.evaluate(() => {
+    let displayCaptureCount = 0;
     let microphoneCaptureCount = 0;
     const makeTrack = () => ({ kind: "audio", stop() {} });
     class MockMediaStream {
@@ -122,6 +124,7 @@ async function installMeetingCaptureMocks(target) {
         return { fftSize: 256, getByteTimeDomainData(samples) { samples.fill(128); } };
       }
       createMediaStreamSource() { return { connect() {} }; }
+      createMediaStreamDestination() { return { stream: new MockMediaStream([makeTrack()]) }; }
       async resume() {}
       async close() {}
     }
@@ -154,9 +157,23 @@ async function installMeetingCaptureMocks(target) {
         return new MockMediaStream([makeTrack()]);
       },
     });
+    Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", {
+      configurable: true,
+      value: async () => {
+        displayCaptureCount += 1;
+        return new MockMediaStream([makeTrack()]);
+      },
+    });
     Object.defineProperty(window, "__meetingCaptureCounts", {
       configurable: true,
-      value: () => ({ microphoneCaptureCount }),
+      value: () => ({ displayCaptureCount, microphoneCaptureCount }),
+    });
+    Object.defineProperty(window, "__resetMeetingCaptureCounts", {
+      configurable: true,
+      value: () => {
+        displayCaptureCount = 0;
+        microphoneCaptureCount = 0;
+      },
     });
   });
 }
@@ -195,6 +212,12 @@ async function runFocusedMeetingPromptScenario() {
   const promptPage = await waitForWindowByRoute("/meeting-prompt");
   promptPage.setDefaultTimeout(10_000);
   await installMeetingCaptureMocks(promptPage);
+  await promptPage.evaluate(() => window.__resetMeetingCaptureCounts());
+  assert.deepEqual(
+    await promptPage.evaluate(() => window.__meetingCaptureCounts()),
+    { displayCaptureCount: 0, microphoneCaptureCount: 0 },
+    "the isolated busy-capture scenario starts with clean mock counters",
+  );
   await promptPage.locator(".meeting-prompt-card").waitFor({ state: "visible" });
   await promptPage.locator(".meeting-audio-option input").uncheck();
 
@@ -265,7 +288,7 @@ async function runFocusedMeetingPromptScenario() {
   );
   assert.deepEqual(
     await promptPage.evaluate(() => window.__meetingCaptureCounts()),
-    { microphoneCaptureCount: 0 },
+    { displayCaptureCount: 0, microphoneCaptureCount: 0 },
   );
   await promptPage.getByRole("button", { name: "Dismiss meeting prompt" }).click();
   await application.evaluate(() => globalThis.__voxlyE2E.stopShortcutSession());
@@ -314,11 +337,21 @@ async function run() {
   assert.equal(bridge.available, true, "preload bridge is exposed");
   console.log(`Electron Web Speech Recognition API exposed: ${bridge.webSpeechRecognitionAvailable}`);
   assert.ok(bridge.version, "version IPC responds");
+  assert.equal(
+    await application.evaluate(() => globalThis.__voxlyE2E.getUserDataPath()),
+    userDataPath,
+    "the E2E app uses its temporary userData directory",
+  );
   assert.ok(bridge.snapshot.workspace, "first-run workspace is saved after renderer hydration");
   assert.deepEqual(bridge.snapshot.workspace.meetings, [], "new database starts without meetings");
   assert.deepEqual(bridge.snapshot.workspace.conversations, [], "new database starts without conversations");
   assert.equal(bridge.snapshot.workspace.profile.name, "", "new profile starts blank");
   assert.equal(bridge.snapshot.workspace.preferences.theme, "light", "new workspaces default to light theme");
+  assert.equal(
+    bridge.snapshot.workspace.preferences.shortcutAccelerator,
+    "ctrl-shift",
+    "a fresh profile defaults to Ctrl + Shift",
+  );
   assert.equal(
     bridge.snapshot.workspace.preferences.speechLanguage,
     "roman-urdu-english",
@@ -326,6 +359,21 @@ async function run() {
   );
   assert.equal(bridge.snapshot.workspace.preferences.notchEnabled, true);
   assert.equal(bridge.snapshot.workspace.preferences.notchGlowEnabled, true);
+  let trayStatus = await application.evaluate(() => globalThis.__voxlyE2E.getTrayStatus());
+  assert.equal(trayStatus.creationAttempted, true, "tray initialization runs during startup");
+  const trayDeadline = Date.now() + 5_000;
+  while (!trayStatus.created && Date.now() < trayDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    trayStatus = await application.evaluate(() => globalThis.__voxlyE2E.getTrayStatus());
+  }
+  assert.equal(trayStatus.created, true, `the native Voxly tray is created at startup: ${JSON.stringify(trayStatus)}`);
+  assert.equal(trayStatus.iconIsEmpty, false, "the native Voxly tray uses a non-empty image");
+  assert.equal(trayStatus.tooltip, "Voxly");
+  assert.deepEqual(trayStatus.menuLabels, [
+    "Open Voxly",
+    "Voice shortcut: Ctrl + Shift",
+    "Quit Voxly",
+  ]);
   assert.equal(bridge.snapshot.workspace.preferences.soundEnabled, false);
   assert.equal(bridge.snapshot.workspace.preferences.dictationCuesEnabled, true);
   assert.equal(bridge.snapshot.workspace.preferences.meetingCuesEnabled, true);
@@ -353,10 +401,25 @@ async function run() {
   await page.getByRole("button", { name: /Open my workspace/ }).click();
   await page.getByText("Words written", { exact: true }).waitFor({ state: "visible" });
   await page.getByText("Local preview · device only", { exact: true }).waitFor({ state: "visible" });
+  assert.equal(await page.getByRole("button", { name: "Back" }).count(), 0, "Back is hidden when workspace history is empty");
   if (process.env.VOXYLY_E2E_MEETING_PROMPT_ONLY === "1") {
     await runFocusedMeetingPromptScenario();
     return;
   }
+
+  assert.equal(await page.locator(".sidebar-shortcut-hint kbd").innerText(), "Ctrl + Shift");
+  assert.equal(
+    await page.locator(".sidebar-shortcut-hint").getAttribute("title"),
+    "Voice shortcut: Ctrl + Shift",
+  );
+  await navigate("Settings", "Settings");
+  assert.equal(
+    await page.getByRole("combobox", { name: "Global voice shortcut" }).inputValue(),
+    "ctrl-shift",
+    "the fresh Settings dropdown defaults to Ctrl + Shift",
+  );
+  assert.equal(await page.locator(".sidebar-shortcut-hint kbd").innerText(), "Ctrl + Shift");
+  await navigate("Home", /A good day to think/);
 
   const appliedFonts = await page.evaluate(async () => {
     await document.fonts.ready;
@@ -429,12 +492,17 @@ async function run() {
     "Voxly records audio from your microphone and sends it to Groq to be transcribed and summarized. Recording starts only when you click Record.",
     { exact: true },
   ).waitFor({ state: "visible" });
-  assert.deepEqual(await page.evaluate(() => window.__meetingCaptureCounts()), { microphoneCaptureCount: 0 });
+  assert.deepEqual(await page.evaluate(() => window.__meetingCaptureCounts()), {
+    displayCaptureCount: 0,
+    microphoneCaptureCount: 0,
+  });
   await consentDialog.getByRole("button", { name: "I understand" }).click();
   const recordingDetail = page.locator(".meeting-detail-page");
   await recordingDetail.getByRole("status").filter({ hasText: "Recording" }).waitFor({ state: "visible" });
-  assert.deepEqual(await page.evaluate(() => window.__meetingCaptureCounts()), { microphoneCaptureCount: 1 });
-  const stopRecordingClick = recordingDetail.getByRole("button", { name: "Stop recording" }).click();
+  assert.deepEqual(await page.evaluate(() => window.__meetingCaptureCounts()), {
+    displayCaptureCount: 0,
+    microphoneCaptureCount: 1,
+  });
   await application.evaluate(({ BrowserWindow }) => {
     const main = BrowserWindow.getAllWindows().find((candidate) =>
       !candidate.webContents.getURL().includes("#/meeting-prompt") &&
@@ -444,7 +512,7 @@ async function run() {
     );
     main?.minimize();
   });
-  await stopRecordingClick;
+  await recordingDetail.getByRole("button", { name: "Stop recording" }).evaluate((button) => button.click());
   const completionNotch = await waitForWindowByRoute("/meeting-prompt");
   monitorPage(completionNotch);
   await completionNotch.getByText("Saving meeting...", { exact: true }).waitFor({ state: "visible" });
@@ -469,7 +537,7 @@ async function run() {
     };
   });
   assert.ok(savingLayout);
-  assert.ok(savingLayout.width >= 340 && savingLayout.width <= 460);
+  assert.ok(savingLayout.width >= 220 && savingLayout.width <= 360);
   assert.equal(savingLayout.inside, true, "saving status stays inside the measured card");
   assert.equal(savingLayout.text, "Saving meeting...");
   await completionNotch.getByText("Summary ready", { exact: true }).waitFor({ state: "visible" });
@@ -553,7 +621,7 @@ async function run() {
     };
   });
   assert.ok(readyLayout);
-  assert.ok(readyLayout.width >= 340 && readyLayout.width <= 460);
+  assert.ok(readyLayout.width >= 220 && readyLayout.width <= 360);
   assert.equal(readyLayout.inside, true, "all feedback text and buttons fit inside the card");
   assert.equal(readyLayout.overlaps, false, "feedback text and buttons do not overlap");
   assert.equal(readyLayout.textPosition, "static");
@@ -604,7 +672,7 @@ async function run() {
     await scaleSession.detach();
   }
   assert.ok(scaledLayouts.every((layout) =>
-    layout.width >= 340 && layout.width <= 460 && layout.fits && layout.inside,
+    layout.width >= 220 && layout.width <= 360 && layout.fits && layout.inside,
   ), `feedback card stays within bounds at 100%, 125%, and 150% display scaling: ${JSON.stringify(scaledLayouts)}`);
   for (const theme of ["light", "dark"]) {
     const themeContrast = await completionNotch.evaluate((nextTheme) => {
@@ -658,7 +726,7 @@ async function run() {
   const downloadedToast = page.locator('[data-testid="toast-item"][data-variant="success"]').filter({ hasText: "Summary downloaded" });
   await downloadedToast.waitFor({ state: "visible" });
   assert.equal(await recordingDetail.locator(".inline-alert.error").count(), 0, "Download summary shows a green success toast and no pink error banner");
-  await recordingDetail.getByRole("button", { name: "All meetings" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
   await page.getByRole("heading", { name: "Today" }).waitFor({ state: "visible" });
   const generatedRow = page.getByRole("button", { name: /SQLite Migration Plan Review/ });
   await generatedRow.waitFor({ state: "visible" });
@@ -670,7 +738,7 @@ async function run() {
   await page.getByRole("button", { name: "Stop recording" }).waitFor({ state: "visible" });
   await page.getByRole("button", { name: "Stop recording" }).click();
   await page.getByText("Not enough speech to summarize.", { exact: true }).waitFor({ state: "visible" });
-  await page.getByRole("button", { name: "All meetings" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
   await page.getByRole("button", { name: /Not enough speech to summarize/ }).waitFor({ state: "visible" });
   console.log("PASS: meeting banner persistence, consent gating, manual recording, generating state, short transcript, summary, and list preview");
 
@@ -693,6 +761,60 @@ async function run() {
   await page.reload();
   await page.locator(".thread-messages").getByText("The migration is saved locally.", { exact: true })
     .waitFor({ state: "visible" });
+  const messageBox = page.getByPlaceholder("Write a thought or question…");
+  const messageCountBefore = await page.locator(".thread-message").count();
+  await messageBox.fill("   ");
+  await messageBox.press("Enter");
+  assert.equal(await page.locator(".thread-message").count(), messageCountBefore, "whitespace Enter does not send");
+  await messageBox.fill("E2E_CONVERSATION_SEND first line");
+  await messageBox.press("Shift+Enter");
+  await messageBox.type("second line");
+  assert.equal(
+    await messageBox.inputValue(),
+    "E2E_CONVERSATION_SEND first line\nsecond line",
+    "Shift+Enter inserts a newline without sending",
+  );
+  await messageBox.press("Enter");
+  await messageBox.press("Enter");
+  await page.waitForFunction(
+    () => document.querySelector(".message-composer button[type='submit']")?.disabled === true,
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(await messageBox.inputValue(), "", "successful submission clears the composer");
+  assert.equal(await page.locator(".thread-message").count(), messageCountBefore + 1);
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.conversations.find((item) => item.title === "E2E conversation")
+      ?.messages.some((item) => item.role === "assistant" && item.content === "Dictation smoke test"),
+    "conversation reply arrives once",
+  );
+  assert.equal(
+    await page.locator(".thread-message.user").filter({ hasText: "E2E_CONVERSATION_SEND" }).count(),
+    1,
+    "fast Enter presses do not send the same message twice",
+  );
+  assert.equal(await page.locator(".thread-message").count(), messageCountBefore + 2);
+  assert.equal(await messageBox.evaluate((element) => document.activeElement === element), true);
+  await messageBox.fill("E2E_CTRL_ENTER_SEND");
+  await messageBox.press("Control+Enter");
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.conversations.find((item) => item.title === "E2E conversation")
+      ?.messages.filter((item) => item.content === "E2E_CTRL_ENTER_SEND").length === 1,
+    "Ctrl+Enter sends one conversation message",
+  );
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.conversations.find((item) => item.title === "E2E conversation")
+      ?.messages.length === messageCountBefore + 4,
+    "Ctrl+Enter reply completes",
+  );
+
+  const backToHome = page.getByRole("button", { name: "Back to Home" });
+  assert.equal(await backToHome.count(), 0, "Conversations does not show a Back to Home control");
+  await navigate("Home", /A good day to think/);
+  await navigate("Conversations", "Conversations");
+  assert.equal(await backToHome.count(), 0, "Back to Home remains absent after returning to Conversations");
+  await navigate("Home", /A good day to think/);
+  await navigate("Conversations", "Conversations");
   console.log("PASS: conversation and messages persist through SQLite IPC");
 
   await navigate("Personalization", "Personalization");
@@ -961,7 +1083,10 @@ async function run() {
   assert.deepEqual(mcpInfo[0].environmentKeys, ["VOXYLY_E2E_TOKEN"]);
   assert.ok(!JSON.stringify(mcpInfo).includes(e2eSecret), "preload does not expose secret values");
   console.log("PASS: MCP server configuration IPC and renderer secret isolation");
-  await page.getByRole("button", { name: "Close MCP tools" }).click();
+  const conversationsHashBeforeEscape = await page.evaluate(() => window.location.hash);
+  await page.keyboard.press("Escape");
+  await page.locator(".mcp-modal-backdrop").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => window.location.hash), conversationsHashBeforeEscape);
 
   const firstDatabase = inspectDatabase();
   const encryptedBeforeRestart = firstDatabase.prepare(
@@ -995,9 +1120,21 @@ async function run() {
     item.notes.includes("Keep this E2E note") &&
     item.summary.actionItems.some((action) => action.task === "Prepare migration tests by Friday." && action.owner === "Arif"),
   ));
-  assert.ok(restored.workspace.conversations.some((item) =>
-    item.title === "E2E conversation" && item.messages.length === 2,
-  ));
+  const restoredConversation = restored.workspace.conversations.find((item) =>
+    item.title === "E2E conversation",
+  );
+  assert.ok(restoredConversation);
+  assert.equal(restoredConversation.messages.length, 6, "both submitted messages and replies persist once");
+  assert.equal(
+    restoredConversation.messages.filter((item) => item.role === "user" &&
+      item.content.includes("E2E_CONVERSATION_SEND")).length,
+    1,
+  );
+  assert.equal(
+    restoredConversation.messages.filter((item) => item.role === "user" &&
+      item.content === "E2E_CTRL_ENTER_SEND").length,
+    1,
+  );
   assert.ok(restored.workspace.preferences.snippets.some((item) => item.label === "E2E greeting"));
   assert.ok(restored.workspace.preferences.dictionary.includes("VoxlyE2ETerm"));
   assert.equal(restored.workspace.preferences.customInstructions, "Use concise E2E test language.");
@@ -1081,8 +1218,19 @@ async function run() {
   await waitForWorkspace((snapshot) => snapshot.history.length === 0, "history cleared");
 
   await page.evaluate(async () => {
-    await window.voxly.setShortcutPreferences(true, "toggle", "Control+Alt+F9");
-    await window.voxly.setShortcutPreferences(false, "toggle", "Control+Alt+F9");
+    await window.voxly.setShortcutPreferences(true, "toggle", "ctrl-alt");
+    await window.voxly.setShortcutPreferences(false, "toggle", "ctrl-alt");
+    await window.voxly.setShortcutPreferences(false, "toggle", "ctrl-shift");
+  });
+  await application.evaluate(async () => {
+    const expected = "Voice shortcut: Ctrl + Shift";
+    const deadline = Date.now() + 5_000;
+    while (globalThis.__voxlyE2E.getTrayStatus().menuLabels[1] !== expected && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    if (globalThis.__voxlyE2E.getTrayStatus().menuLabels[1] !== expected) {
+      throw new Error("Shortcut registration scenario did not restore the default tray label.");
+    }
   });
   console.log("PASS: shortcut registration IPC and teardown");
 
@@ -1254,7 +1402,7 @@ async function run() {
         <div class="shortcut-overlay-result-status">Inserted into Chrome</div>
         <div class="shortcut-overlay-result-actions">
           <button class="shortcut-overlay-copy" type="button"><span>Copied</span></button>
-          <button class="shortcut-overlay-expand" type="button">Regenerate</button>
+          <button class="shortcut-overlay-expand" type="button">Paste here</button>
         </div>
       </footer>
       <div class="shortcut-overlay-result-countdown"><span style="transform: scaleX(.5)"></span></div>`;
@@ -1371,7 +1519,9 @@ async function run() {
     { state: { phase: "result", text: "Captured text", height: 96 }, width: shortcutViewport.width, height: 96 },
     { state: { phase: "result", text: "A longer captured transcript", height: 238, expanded: true }, width: shortcutViewport.width, height: 238 },
     { state: { phase: "result", text: "Clamped result height", height: 900 }, width: shortcutViewport.width, height: 380 },
+    // Intentional fixture: exercise the shortcut error state and safe error-category log.
     { state: { phase: "error", message: "Capture failed" }, width: 320, height: 48 },
+    { state: { phase: "error", message: "Didn't catch that. Try speaking a little longer." }, width: 320, height: 84 },
   ];
   for (const { state, width, height } of overlayWindowStates) {
     if (state.phase === "idle") {
@@ -1412,7 +1562,17 @@ async function run() {
     });
     class MockAudioContext {
       createAnalyser() {
-        return { fftSize: 256, getByteTimeDomainData(samples) { samples.fill(128); } };
+        return {
+          fftSize: 256,
+          getByteTimeDomainData(samples) {
+            samples.fill(128);
+            if (window.__voxlyE2EScenario !== "E2E_SILENT") {
+              for (let index = 0; index < samples.length; index += 1) {
+                samples[index] = index % 2 === 0 ? 112 : 144;
+              }
+            }
+          },
+        };
       }
       createMediaStreamSource() { return { connect() {} }; }
       async resume() {}
@@ -1446,6 +1606,7 @@ async function run() {
     await application.evaluate(() => globalThis.__voxlyE2E.startShortcutSession());
     await shortcutSurface.waitFor({ state: "visible" });
     await shortcutPage.waitForFunction(() => document.querySelector(".shortcut-overlay")?.dataset.state === "listening");
+    await new Promise((resolve) => setTimeout(resolve, 700));
     await application.evaluate(() => globalThis.__voxlyE2E.stopShortcutSession());
     await shortcutPage.waitForFunction(
       () => document.querySelector(".shortcut-overlay")?.dataset.state === "result",
@@ -1492,7 +1653,7 @@ async function run() {
       const status = document.querySelector(".shortcut-overlay-result-status");
       const actions = document.querySelector(".shortcut-overlay-result-actions");
       const buttons = [...(actions?.querySelectorAll("button") ?? [])];
-      if (!overlay || !body || !status || !actions || buttons.length === 0) return false;
+      if (!overlay || !body || !status || !actions) return false;
       const statusRect = status.getBoundingClientRect();
       const actionsRect = actions.getBoundingClientRect();
       const buttonsFit = buttons.every((button) => {
@@ -1520,18 +1681,35 @@ async function run() {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(overlayWidthsMatch, true, "renderer content width and native overlay width settle within one pixel");
-    await shortcutPage.waitForFunction(() => {
-      const overlay = document.querySelector(".shortcut-overlay");
-      const card = document.querySelector(".shortcut-overlay-result");
-      const footer = document.querySelector(".shortcut-overlay-result-footer");
-      return Boolean(
-        overlay &&
-        card &&
-        footer &&
-        Math.abs(overlay.getBoundingClientRect().height - window.innerHeight) < 1 &&
-        card.getBoundingClientRect().height >= footer.getBoundingClientRect().height,
-      );
-    }, null, { timeout: 3_000 });
+    try {
+      await shortcutPage.waitForFunction(() => {
+        const overlay = document.querySelector(".shortcut-overlay");
+        const card = document.querySelector(".shortcut-overlay-result");
+        const footer = document.querySelector(".shortcut-overlay-result-footer");
+        return Boolean(
+          overlay &&
+          card &&
+          footer &&
+          Math.abs(overlay.getBoundingClientRect().height - window.innerHeight) < 1 &&
+          card.getBoundingClientRect().height >= footer.getBoundingClientRect().height,
+        );
+      }, null, { timeout: 3_000 });
+    } catch (cause) {
+      const geometry = await shortcutPage.evaluate(() => {
+        const overlay = document.querySelector(".shortcut-overlay");
+        const card = document.querySelector(".shortcut-overlay-result");
+        const footer = document.querySelector(".shortcut-overlay-result-footer");
+        return {
+          state: overlay?.getAttribute("data-state"),
+          viewportHeight: window.innerHeight,
+          overlayHeight: overlay?.getBoundingClientRect().height,
+          cardHeight: card?.getBoundingClientRect().height,
+          footerHeight: footer?.getBoundingClientRect().height,
+          footerScrollHeight: footer?.scrollHeight,
+        };
+      });
+      throw new Error(`Shortcut result card geometry did not settle for ${marker}: ${JSON.stringify(geometry)}`, { cause });
+    }
     const cardGeometry = await shortcutPage.evaluate(() => {
       const overlay = document.querySelector(".shortcut-overlay");
       const card = document.querySelector(".shortcut-overlay-result");
@@ -1596,23 +1774,20 @@ async function run() {
     );
     assert.ok(cardGeometry.cardHeight > 0, "the result card has visible layout height");
     if (marker === "E2E_DICTATION") {
-      assert.ok(cardGeometry.width >= 320 && cardGeometry.width <= 440, "short dictation uses a compact content-fit width");
+      assert.ok(cardGeometry.width >= 190 && cardGeometry.width <= 440, "short dictation uses a compact content-fit width");
     } else if (longResult) {
-      assert.equal(cardGeometry.width, 680, "long assistant content uses the maximum result width");
+      assert.equal(cardGeometry.width, 500, "long assistant content uses the maximum result width");
     }
     assert.equal(cardGeometry.frameHasNoHorizontalOverflow, true);
     assert.ok(cardGeometry.statusBottom <= cardGeometry.actionsTop + 1, "status and actions occupy separate rows");
     assert.ok(cardGeometry.buttonBounds.every((button) =>
       button.top >= -1 &&
       button.bottom <= cardGeometry.viewportHeight + 1 &&
-      button.minHeight >= 32 &&
+      button.minHeight >= 28 &&
       button.whiteSpace === "nowrap"));
     if (marker === "E2E_EMAIL") {
-      assert.equal(
-        new Set(cardGeometry.buttonBounds.map((button) => Math.round(button.top))).size,
-        1,
-        "the email result keeps all action buttons in one row",
-      );
+      assert.equal(cardGeometry.buttonBounds.length, 0, "assistant email results have no footer action buttons");
+      assert.equal(await shortcutPage.locator(".shortcut-overlay-assistant-copy").count(), 1);
     }
     if (longResult) {
       assert.ok(cardGeometry.bodyScrollHeight > cardGeometry.bodyClientHeight, "long result content scrolls inside the body");
@@ -1651,11 +1826,59 @@ async function run() {
     await verifyCard(resultCard);
   }
 
-  await runShortcutPipelineScenario("E2E_DICTATION", "Dictation smoke test", 1, async () => {});
+  const conversationsBeforeDictation = (await page.evaluate(() => window.voxly.getSnapshot()))
+    .workspace.conversations.length;
+  await runShortcutPipelineScenario("E2E_DICTATION", "Dictation smoke test", 1, async (card) => {
+    assert.equal(await card.getByRole("button", { name: "Open in Conversations" }).count(), 0);
+  });
+  assert.equal(
+    (await page.evaluate(() => window.voxly.getSnapshot())).workspace.conversations.length,
+    conversationsBeforeDictation,
+    "shortcut Dictation creates History only",
+  );
+  await navigate("Home", /A good day to think/);
+  const shortcutConversationsBeforeAssistant = (await page.evaluate(() => window.voxly.getSnapshot()))
+    .workspace.conversations.filter((item) => item.id.startsWith("shortcut-")).length;
+  await application.evaluate(() => globalThis.__voxlyE2E.minimizeMainWindow());
   await runShortcutPipelineScenario("E2E_LONG_LIST", "Choose one priority", 2, async (card) => {
     assert.equal(await card.locator(".shortcut-assistant-markdown strong").count(), 10);
     assert.doesNotMatch(await card.locator(".shortcut-assistant-markdown").innerText(), /\*\*/);
+    await shortcutPage.locator(".shortcut-overlay-assistant-copy").waitFor({ state: "visible" });
+    assert.equal(await card.locator(".shortcut-overlay-result-actions .shortcut-overlay-copy").count(), 0);
+    await waitForWorkspace(
+      (snapshot) => snapshot.workspace?.conversations.filter((item) => item.id.startsWith("shortcut-")).length ===
+        shortcutConversationsBeforeAssistant + 1,
+      "shortcut Assistant conversation arrives while the main window is minimized",
+    );
+    assert.equal(
+      await application.evaluate(() => globalThis.__voxlyE2E.isMainWindowMinimized()),
+      true,
+      "saving a shortcut Assistant result does not restore or focus the main window",
+    );
+    assert.equal(await card.getByRole("button", { name: "Open in Conversations" }).count(), 0);
+    assert.equal(await card.getByRole("button", { name: "Regenerate" }).count(), 0);
+    await page.waitForFunction(() => [...document.querySelectorAll(".recent-conversation")]
+      .some((item) => item.textContent?.includes("Choose one priority")));
+    const recentlyInMotion = await page.locator(".recent-conversation").allInnerTexts();
+    assert.ok(
+      recentlyInMotion.some((text) => text.includes("Choose one priority")),
+      "Home Recently in motion updates while the main window stays minimized",
+    );
   }, true);
+  assert.equal(
+    await application.evaluate(() => globalThis.__voxlyE2E.isMainWindowMinimized()),
+    true,
+    "the result card has no control that restores the main window",
+  );
+  const savedShortcutConversation = (await page.evaluate(() => window.voxly.getSnapshot()))
+    .workspace.conversations.filter((item) => item.id.startsWith("shortcut-"));
+  assert.equal(savedShortcutConversation.length, shortcutConversationsBeforeAssistant + 1);
+  assert.equal(
+    savedShortcutConversation.at(-1).title,
+    "What are 10 useful tips for staying focused?".slice(0, 42),
+    "shortcut Assistant uses the same first-42-character title rule as Conversations",
+  );
+  assert.equal(savedShortcutConversation.at(-1).messages.length, 2);
   await runShortcutPipelineScenario("E2E_EMAIL", "arifzain2499@gmail.com", 3, async (card) => {
     assert.equal(await card.getByLabel("Email recipient").inputValue(), "arifzain2499@gmail.com");
     await card.getByText("Connect Google to save drafts.", { exact: true }).first().waitFor({ state: "visible" });
@@ -1663,6 +1886,11 @@ async function run() {
   await runShortcutPipelineScenario("E2E_CAPABILITIES", "Voxly can:", 4, async (card) => {
     await card.getByText(/Use voice dictation/).waitFor({ state: "visible" });
   });
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.conversations.filter((item) => item.id.startsWith("shortcut-")).length ===
+      shortcutConversationsBeforeAssistant + 3,
+    "each shortcut Assistant result creates one saved conversation",
+  );
   const automaticPasteCalls = await application.evaluate(() => globalThis.__voxlyE2E.getPasteCalls());
   assert.equal(automaticPasteCalls.length, 4, "dictation, assistant, email, and capability results are each auto-inserted");
   assert.equal(new Set(automaticPasteCalls.map(({ sessionId }) => sessionId)).size, 4);
@@ -1760,11 +1988,92 @@ async function run() {
     "automatic Gmail drafts restored",
   );
 
-  await runShortcutPipelineScenario("E2E_DEVANAGARI", "Assalam o alaikum, yeh ek Urdu test hai.", 9, async (card) => {
+  await page.evaluate(async () => {
+    const snapshot = await window.voxly.getSnapshot();
+    snapshot.workspace.profile.name = "Zain Arif";
+    await window.voxly.saveWorkspace(snapshot.workspace);
+  });
+  await waitForWorkspace((snapshot) => snapshot.workspace?.profile.name === "Zain Arif", "personalized greeting profile name saved");
+  const pasteCountBeforeGreeting = await application.evaluate(() => globalThis.__voxlyE2E.getPasteCalls().length);
+  const conversationsBeforeGreeting = (await page.evaluate(() => window.voxly.getSnapshot())).workspace.conversations.length;
+  await application.evaluate(() => globalThis.__voxlyE2E.minimizeMainWindow());
+  await runShortcutPipelineScenario("E2E_GREETING", "Hello Zain! How can I help you today?", 9, async (card) => {
+    await card.getByTestId("assistant-text-result").getByText("Hello Zain! How can I help you today?", { exact: true }).waitFor({ state: "visible" });
+    await shortcutPage.getByRole("button", { name: "Copy result" }).waitFor({ state: "visible" });
+    assert.equal(await shortcutPage.locator(".shortcut-overlay-assistant-copy").count(), 1);
+    await card.locator(".shortcut-overlay-result-footer").waitFor({ state: "hidden" });
+    assert.equal(await card.getByRole("button", { name: "Regenerate" }).count(), 0);
+    assert.equal(await card.getByRole("button", { name: "Open in Conversations" }).count(), 0);
+    assert.equal(await card.getByText(/Inserted into Explorer/).count(), 0);
+    assert.match(await shortcutPage.locator(".shortcut-overlay-brand").innerText(), /Voxly/);
+  });
+  assert.equal(await application.evaluate(() => globalThis.__voxlyE2E.isMainWindowMinimized()), true, "greeting result keeps the main window minimized");
+  assert.equal(await application.evaluate(() => globalThis.__voxlyE2E.getPasteCalls().length), pasteCountBeforeGreeting, "greeting is not pasted into the active cursor");
+  assert.equal((await page.evaluate(() => window.voxly.getSnapshot())).workspace.conversations.length, conversationsBeforeGreeting);
+  const greetingHistory = await page.evaluate(() => window.voxly.getSnapshot()).then((snapshot) =>
+    snapshot.history.filter((entry) => entry.inputText.trim().toLowerCase() === "hello"),
+  );
+  assert.equal(greetingHistory.length, 1, "one Assistant history entry is saved for the greeting");
+  assert.equal(greetingHistory[0].mode, "assistant");
+  assert.equal(greetingHistory[0].title, "Voxly · Assistant");
+  assert.equal(greetingHistory[0].outputText, "Hello Zain! How can I help you today?");
+  await runShortcutPipelineScenario("E2E_DEVANAGARI", "Assalam o alaikum, yeh ek Urdu test hai.", 10, async (card) => {
     const text = await card.innerText();
     assert.doesNotMatch(text, /[\u0900-\u097F]/u, "Devanagari transcript is never shown to the user");
   });
+  const promptPasteCount = await application.evaluate(() => globalThis.__voxlyE2E.getPasteCalls().length);
+  const promptCopyCount = await application.evaluate(() => globalThis.__voxlyE2E.getCopiedTexts().length);
+  await application.evaluate(() => globalThis.__voxlyE2E.minimizeMainWindow());
+  await runShortcutPipelineScenario("E2E_PROMPT_REQUEST", "Make the copy button smaller.", 11, async (card) => {
+    const resultText = await card.locator(".shortcut-overlay-result-body").innerText();
+    assert.equal(resultText.includes("\n"), false, "prompt result is one paragraph");
+    assert.doesNotMatch(resultText, /(?:^|\s)(?:Goal|Role|Task|Context|Requirements|Constraints|Done when|Output Format):?\s*(?:\n|$)/iu);
+    assert.doesNotMatch(resultText, /(?:^|\s)[-*•]\s/u);
+    assert.match(resultText, /Assuming no file or component names were provided/u);
+    assert.doesNotMatch(resultText, /Button\.tsx|Here is your prompt/u);
+    const copyButton = card.getByRole("button", { name: "Copy result" });
+    await copyButton.click();
+    assert.equal(await application.evaluate(() => globalThis.__voxlyE2E.getCopiedTexts().length), promptCopyCount + 1);
+    const copiedPrompt = await application.evaluate(() => globalThis.__voxlyE2E.getCopiedTexts().at(-1));
+    const savedPrompt = await page.evaluate(async () => (await window.voxly.getSnapshot()).history.find((entry) => entry.mode === "prompt")?.outputText);
+    assert.equal(copiedPrompt === savedPrompt, true, "Copy places the generated prompt on the clipboard");
+    await card.getByRole("button", { name: "Paste here" }).click();
+    const pasteCalls = await application.evaluate(() => globalThis.__voxlyE2E.getPasteCalls());
+    assert.equal(pasteCalls.length, promptPasteCount + 1);
+    assert.equal(pasteCalls.at(-1).automatic, false, "Paste here uses the cursor insertion path manually");
+    assert.equal(pasteCalls.at(-1).text === savedPrompt, true, "Paste here inserts the generated prompt");
+    assert.equal(await application.evaluate(() => globalThis.__voxlyE2E.isMainWindowMinimized()), true,
+      "Copy and Paste here keep the main window minimized");
+  });
+  let promptHistory = await page.evaluate(() => window.voxly.getSnapshot()).then((snapshot) =>
+    snapshot.history.filter((entry) => entry.mode === "prompt" && entry.inputText === "Write me a prompt to make the copy button smaller"),
+  );
+  assert.equal(promptHistory.length, 1, "one Prompt history entry is saved for one voice request");
+  assert.equal(promptHistory[0].resultKind, "prompt_request");
+
+  await page.evaluate(() => { window.location.hash = "#/settings"; });
+  await page.getByRole("heading", { name: "Settings" }).waitFor({ state: "visible" });
+  const promptAutoInsertSwitch = page.getByRole("switch", { name: "Automatically insert voice prompts" });
+  assert.equal(await promptAutoInsertSwitch.getAttribute("aria-checked"), "false", "prompt auto-insert is off by default");
+  await promptAutoInsertSwitch.click();
+  await waitForWorkspace((snapshot) => snapshot.workspace?.preferences.promptResultsAutoInsert === true, "prompt auto-insert enabled");
+  const automaticPromptPasteCount = await application.evaluate(() => globalThis.__voxlyE2E.getPasteCalls().length);
+  await runShortcutPipelineScenario("E2E_PROMPT_REQUEST", "Make the copy button smaller.", 12, async (card) => {
+    await card.getByRole("button", { name: "Paste here" }).waitFor({ state: "visible" });
+    const calls = await application.evaluate(() => globalThis.__voxlyE2E.getPasteCalls());
+    assert.equal(calls.length, automaticPromptPasteCount + 1);
+    assert.equal(calls.at(-1).automatic, true, "enabled prompt auto-insert uses the captured cursor target");
+    assert.equal(await application.evaluate(() => globalThis.__voxlyE2E.isMainWindowMinimized()), true,
+      "automatic insertion does not focus the main window");
+  });
+  await promptAutoInsertSwitch.click();
+  await waitForWorkspace((snapshot) => snapshot.workspace?.preferences.promptResultsAutoInsert === false, "prompt auto-insert returned to off");
+  promptHistory = await page.evaluate(() => window.voxly.getSnapshot()).then((snapshot) =>
+    snapshot.history.filter((entry) => entry.mode === "prompt" && entry.inputText === "Write me a prompt to make the copy button smaller"),
+  );
+  assert.equal(promptHistory.length, 2, "each Prompt shortcut adds one history row with no duplicate saves");
   const chatsBeforeSilentCapture = await application.evaluate(() => globalThis.__voxlyE2EGroqChatCalls);
+  const transcriptionsBeforeSilentCapture = await application.evaluate(() => globalThis.__voxlyE2ETranscriptionPrompts.length);
   await shortcutPage.evaluate((value) => { window.__voxlyE2EScenario = value; }, "E2E_SILENT");
   await application.evaluate(() => globalThis.__voxlyE2E.startShortcutSession());
   await shortcutSurface.waitFor({ state: "visible" });
@@ -1781,16 +2090,23 @@ async function run() {
     throw error;
   }
   await application.evaluate(() => globalThis.__voxlyE2E.stopShortcutSession());
-  await shortcutPage.locator(".shortcut-overlay-error").getByText(/Didn't catch that/).waitFor({ state: "visible" });
+  const silentNotice = shortcutPage.locator(".shortcut-overlay-error");
+  await silentNotice.getByText("No speech heard", { exact: true }).waitFor({ state: "visible" });
+  await silentNotice.getByText("Try speaking a little longer", { exact: true }).waitFor({ state: "visible" });
+  assert.equal(await silentNotice.locator(":scope > svg").count(), 1, "silent notice has exactly one icon");
+  assert.equal(await shortcutPage.locator(".shortcut-overlay-header").count(), 0, "silent notice has no Needs attention header");
   assert.equal(await shortcutPage.locator(".shortcut-overlay-result").count(), 0, "near-silent audio shows a notice, not a result card");
-  assert.equal(await page.evaluate(() => window.voxly.getSnapshot()).then((snapshot) => snapshot.history.length), 9);
+  assert.equal(await page.evaluate(() => window.voxly.getSnapshot()).then((snapshot) => snapshot.history.length), 12);
   assert.equal(
     await application.evaluate(() => globalThis.__voxlyE2EGroqChatCalls),
     chatsBeforeSilentCapture,
     "near-silent audio does not call an LLM",
   );
-  const silentTranscription = await application.evaluate(() => globalThis.__voxlyE2ETranscriptionPrompts.at(-1));
-  assert.deepEqual(silentTranscription, { marker: "E2E_SILENT", hasPrompt: false });
+  assert.equal(
+    await application.evaluate(() => globalThis.__voxlyE2ETranscriptionPrompts.length),
+    transcriptionsBeforeSilentCapture,
+    "near-silent audio is rejected before any Groq transcription request",
+  );
   await shortcutPage.waitForFunction(() => document.querySelector(".shortcut-overlay")?.dataset.state === "idle", null, { timeout: 4_000 });
   await application.evaluate(() => globalThis.__voxlyE2E.stopShortcutSession());
   await shortcutPage.evaluate(() => window.voxly.hideShortcutOverlay());
@@ -1813,8 +2129,69 @@ async function run() {
     "meeting reminder settings persist",
   );
   await page.getByLabel("Meeting reminder lead time").selectOption("5");
+  const shortcutSelect = page.getByRole("combobox", { name: "Global voice shortcut" });
+  assert.equal(await shortcutSelect.evaluate((element) => element.tagName), "SELECT");
+  const shortcutOptions = await shortcutSelect.locator("option").evaluateAll((options) =>
+    options.map((option) => option.value),
+  );
+  assert.deepEqual(shortcutOptions, [
+    "ctrl-shift",
+    "ctrl-alt",
+    "ctrl-shift-space",
+    "ctrl-alt-space",
+  ]);
+  const shortcutBeforeTyping = await shortcutSelect.inputValue();
+  assert.equal(shortcutBeforeTyping, "ctrl-shift", "preset tests start from the default shortcut");
+  await shortcutSelect.focus();
+  await shortcutSelect.press("z");
+  assert.equal(await shortcutSelect.inputValue(), shortcutBeforeTyping, "preset selector does not accept free text");
+  for (const [index, preset] of shortcutOptions.entries()) {
+    await shortcutSelect.selectOption(preset);
+    await waitForWorkspace(
+      (snapshot) => snapshot.workspace?.preferences.shortcutAccelerator === preset,
+      `voice shortcut preset ${preset} persists`,
+    );
+    const labels = ["Ctrl + Shift", "Ctrl + Alt", "Ctrl + Shift + Space", "Ctrl + Alt + Space"];
+    assert.equal(await page.locator(".sidebar-shortcut-hint kbd").innerText(), labels[index]);
+    assert.equal(
+      await page.locator(".sidebar-shortcut-hint").getAttribute("title"),
+      `Voice shortcut: ${labels[index]}`,
+    );
+    let updatedTray = await application.evaluate(() => globalThis.__voxlyE2E.getTrayStatus());
+    const trayLabelDeadline = Date.now() + 5_000;
+    while (updatedTray.menuLabels[1] !== `Voice shortcut: ${labels[index]}` &&
+      Date.now() < trayLabelDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      updatedTray = await application.evaluate(() => globalThis.__voxlyE2E.getTrayStatus());
+    }
+    assert.equal(updatedTray.menuLabels[1], `Voice shortcut: ${labels[index]}`);
+    await shortcutSelect.selectOption("ctrl-shift");
+    await waitForWorkspace(
+      (snapshot) => snapshot.workspace?.preferences.shortcutAccelerator === "ctrl-shift",
+      `voice shortcut preset ${preset} resets to default`,
+    );
+    assert.equal(await page.locator(".sidebar-shortcut-hint kbd").innerText(), "Ctrl + Shift");
+    assert.equal(
+      await page.locator(".sidebar-shortcut-hint").getAttribute("title"),
+      "Voice shortcut: Ctrl + Shift",
+    );
+    let resetTray = await application.evaluate(() => globalThis.__voxlyE2E.getTrayStatus());
+    const resetTrayDeadline = Date.now() + 5_000;
+    while (resetTray.menuLabels[1] !== "Voice shortcut: Ctrl + Shift" && Date.now() < resetTrayDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      resetTray = await application.evaluate(() => globalThis.__voxlyE2E.getTrayStatus());
+    }
+    assert.equal(resetTray.menuLabels[1], "Voice shortcut: Ctrl + Shift");
+  }
+  await navigate("Guides", "Guides for the curious.");
+  await page.locator('.tutorial-card[data-guide-id="first-voice-note"]').click();
+  await page.getByRole("checkbox", {
+    name: 'Mark "Use Ctrl + Shift hold-to-talk dictation" complete',
+  }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Back" }).click();
+  await navigate("Settings", "Settings");
   await page.evaluate(async () => {
-    await window.voxly.setShortcutPreferences(false, "hold", "Control+Alt+F9");
+    await window.voxly.setShortcutPreferences(false, "hold", "ctrl-shift");
   });
   await page.evaluate(() => { window.location.hash = "#/history"; });
   await page.getByRole("heading", { name: "History" }).waitFor({ state: "visible" });
@@ -1916,6 +2293,13 @@ async function run() {
       configurable: true,
       value: () => ({ displayCaptureCount, microphoneCaptureCount }),
     });
+    Object.defineProperty(window, "__resetMeetingCaptureCounts", {
+      configurable: true,
+      value: () => {
+        displayCaptureCount = 0;
+        microphoneCaptureCount = 0;
+      },
+    });
   });
   assert.deepEqual(
     await meetingPromptPage.evaluate(() => window.__meetingCaptureCounts()),
@@ -1924,6 +2308,147 @@ async function run() {
   );
   await meetingPromptPage.getByRole("button", { name: "Dismiss meeting prompt" }).evaluate((button) => button.click());
 
+  const consentStateBeforeTest = await page.evaluate(async () => {
+    const snapshot = await window.voxly.getSnapshot();
+    if (!snapshot.workspace) throw new Error("The E2E workspace is unavailable.");
+    const meetingIds = snapshot.workspace.meetings.map((meeting) => meeting.id);
+    const consentGranted = snapshot.workspace.preferences.meetingRecordingConsentGranted === true;
+    snapshot.workspace.preferences.meetingRecordingConsentGranted = false;
+    await window.voxly.saveWorkspace(snapshot.workspace);
+    return { meetingIds, consentGranted };
+  });
+  await meetingPromptPage.reload();
+  await application.evaluate(() => globalThis.__voxlyE2E.showMockMeetingPrompt("e2e-meeting-consent"));
+  await meetingPromptPage.locator(".meeting-prompt-card").waitFor({ state: "visible" });
+  await installMeetingCaptureMocks(meetingPromptPage);
+  await meetingPromptPage.evaluate(() => window.__resetMeetingCaptureCounts());
+  await meetingPromptPage.evaluate(() => { window.__voxlyE2EScenario = "E2E_MEETING_SHORT"; });
+  await meetingPromptPage.getByLabel("System audio").uncheck();
+  const consentRecordButton = meetingPromptPage.getByRole("button", { name: "Record" });
+  await consentRecordButton.click();
+  const notchConsentDialog = meetingPromptPage.getByRole("dialog", { name: "Before recording" });
+  await notchConsentDialog.waitFor({ state: "visible" });
+  await meetingPromptPage.waitForFunction(() => {
+    const dialog = document.querySelector(".meeting-consent-card");
+    const rect = dialog?.getBoundingClientRect();
+    return rect &&
+      rect.left >= 0 &&
+      rect.top >= 0 &&
+      rect.right <= window.innerWidth + 1 &&
+      rect.bottom <= window.innerHeight + 1;
+  });
+  const consentLayout = await meetingPromptPage.evaluate(() => {
+    const dialog = document.querySelector(".meeting-consent-card");
+    if (!dialog) return null;
+    const cardRect = dialog.getBoundingClientRect();
+    const rectOf = (element) => {
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    };
+    const inside = (rect, bounds) =>
+      rect.left >= bounds.left - 1 &&
+      rect.top >= bounds.top - 1 &&
+      rect.right <= bounds.right + 1 &&
+      rect.bottom <= bounds.bottom + 1;
+    const text = [...dialog.querySelectorAll(".meeting-prompt-brand, h2, p")];
+    const buttons = [...dialog.querySelectorAll("button")];
+    const textRects = text.map(rectOf);
+    const buttonRects = buttons.map(rectOf);
+    const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dialogInside: inside(rectOf(dialog), viewport),
+      textInside: textRects.every((rect) => inside(rect, cardRect) && inside(rect, viewport)),
+      buttonsInside: buttonRects.every((rect) => inside(rect, cardRect) && inside(rect, viewport)),
+      textAndButtonsDoNotOverlap: textRects.every((textRect) => buttonRects.every((buttonRect) =>
+        textRect.right <= buttonRect.left ||
+        buttonRect.right <= textRect.left ||
+        textRect.bottom <= buttonRect.top ||
+        buttonRect.bottom <= textRect.top,
+      )),
+      contentFits: dialog.scrollWidth <= dialog.clientWidth + 1 &&
+        text.every((element) =>
+          element.scrollWidth <= element.clientWidth + 1 &&
+          element.scrollHeight <= element.clientHeight + 1,
+        ),
+      buttonNames: buttons.map((button) => button.innerText.trim()),
+    };
+  });
+  assert.ok(consentLayout, "the consent card is rendered");
+  assert.ok(consentLayout.height > 125, `consent phase expands the notch window: ${consentLayout.height}px`);
+  assert.equal(consentLayout.dialogInside, true, "consent card stays inside the window bounds");
+  assert.equal(consentLayout.textInside, true, "consent text stays fully inside the card and window");
+  assert.equal(consentLayout.buttonsInside, true, "both consent buttons stay fully inside the card and window");
+  assert.equal(consentLayout.textAndButtonsDoNotOverlap, true);
+  assert.equal(consentLayout.contentFits, true, "consent copy is not clipped");
+  assert.deepEqual(consentLayout.buttonNames, ["Not now", "I understand"]);
+  const consentNativeBounds = await application.evaluate(() =>
+    globalThis.__voxlyE2E.getMeetingPromptBounds(),
+  );
+  assert.ok(consentNativeBounds);
+  assert.ok(Math.abs(consentNativeBounds.height - consentLayout.height) <= 2);
+
+  await notchConsentDialog.getByRole("button", { name: "Not now" }).click();
+  await notchConsentDialog.waitFor({ state: "hidden" });
+  assert.deepEqual(
+    await meetingPromptPage.evaluate(() => window.__meetingCaptureCounts()),
+    { displayCaptureCount: 0, microphoneCaptureCount: 0 },
+    "Not now does not start recording",
+  );
+  await meetingPromptPage.waitForFunction(
+    (previousHeight) => window.innerHeight < previousHeight,
+    consentLayout.height,
+  );
+  await consentRecordButton.click();
+  await notchConsentDialog.waitFor({ state: "visible" });
+  await notchConsentDialog.getByRole("button", { name: "I understand" }).click();
+  await meetingPromptPage.getByTestId("meeting-recording-timer").waitFor({ state: "visible" });
+  assert.deepEqual(
+    await meetingPromptPage.evaluate(() => window.__meetingCaptureCounts()),
+    { displayCaptureCount: 0, microphoneCaptureCount: 1 },
+    "I understand is mouse-clickable and starts only the mocked microphone capture",
+  );
+  await meetingPromptPage.getByRole("button", { name: "Stop" }).click();
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.meetings.some((meeting) =>
+      !consentStateBeforeTest.meetingIds.includes(meeting.id) && meeting.summaryStatus !== "processing",
+    ),
+    "notch consent test recording finishes processing",
+  );
+  assert.equal(await application.evaluate(() => globalThis.__voxlyE2E.getAudioCaptureCount()), 0);
+  await page.evaluate(async ({ meetingIds, consentGranted }) => {
+    const snapshot = await window.voxly.getSnapshot();
+    if (!snapshot.workspace) throw new Error("The E2E workspace is unavailable.");
+    snapshot.workspace.meetings = snapshot.workspace.meetings.filter((meeting) => meetingIds.includes(meeting.id));
+    snapshot.workspace.preferences.meetingRecordingConsentGranted = consentGranted;
+    await window.voxly.saveWorkspace(snapshot.workspace);
+  }, consentStateBeforeTest);
+  await waitForWorkspace(
+    (snapshot) => {
+      const currentIds = snapshot.workspace?.meetings.map((meeting) => meeting.id).sort() ?? [];
+      const originalIds = [...consentStateBeforeTest.meetingIds].sort();
+      return currentIds.length === originalIds.length &&
+        currentIds.every((id, index) => id === originalIds[index]);
+    },
+    "notch consent test meeting is removed from the mocked workspace",
+  );
+  const consentHistoryIdentity = { provider: "local-preview", email: "voxly-e2e@example.test" };
+  await page.evaluate((identity) => window.voxly.clearHistory("all", identity), consentHistoryIdentity);
+  await waitForWorkspace((snapshot) => snapshot.history.length === 0, "consent test history is removed");
+  await page.reload();
+  await page.waitForLoadState("domcontentloaded");
+  const consentDismissButton = meetingPromptPage.getByRole("button", { name: "Dismiss" }).first();
+  if (await consentDismissButton.isVisible()) await consentDismissButton.click();
+  console.log("PASS: notch consent card resizes to fit, shrinks after dismissal, and both actions are mouse-clickable");
+
+  assert.equal(await application.evaluate(() => globalThis.__voxlyE2E.getAudioCaptureCount()), 0);
+  await meetingPromptPage.evaluate(() => window.__resetMeetingCaptureCounts());
+  assert.deepEqual(
+    await meetingPromptPage.evaluate(() => window.__meetingCaptureCounts()),
+    { displayCaptureCount: 0, microphoneCaptureCount: 0 },
+    "the busy-capture scenario starts with clean mock counters after the consent recording",
+  );
   await application.evaluate(() => globalThis.__voxlyE2E.startShortcutSession());
   await shortcutPage.waitForFunction(() => document.querySelector(".shortcut-overlay")?.dataset.state === "listening");
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1958,12 +2483,13 @@ async function run() {
     0,
     "the busy meeting attempt does not save a shortcut result",
   );
-  await page.evaluate(() => window.voxly.setShortcutPreferences(false, "hold", "Control+Alt+F9"));
+  await page.evaluate(() => window.voxly.setShortcutPreferences(false, "hold", "ctrl-shift"));
 
   await application.evaluate(() => globalThis.__voxlyE2E.seedStaleAudioCapture());
   await application.evaluate(() => globalThis.__voxlyE2E.showMockMeetingPrompt("e2e-meeting-stale"));
   const recordButton = meetingPromptPage.getByRole("button", { name: "Record" });
   await recordButton.waitFor({ state: "visible" });
+  await meetingPromptPage.getByLabel("System audio").check();
   await meetingPromptPage.evaluate(() => { window.__voxlyE2EScenario = "E2E_MEETING_AUTO_URDU"; });
   await recordButton.evaluate((button) => {
     button.click();
@@ -1998,7 +2524,7 @@ async function run() {
     };
   });
   assert.ok(recordingNotchLayout);
-  assert.ok(recordingNotchLayout.width >= 180 && recordingNotchLayout.width <= 280);
+  assert.ok(recordingNotchLayout.width >= 160 && recordingNotchLayout.width <= 240);
   assert.equal(recordingNotchLayout.cardFits, true);
   assert.ok(recordingNotchLayout.timer.left >= 0 && recordingNotchLayout.stop.right <= recordingNotchLayout.width + 1);
   assert.ok(
@@ -2049,6 +2575,87 @@ async function run() {
     "auto-detected meeting summary stays English while the transcript stays Roman Urdu",
   );
   const detectedMeetingHash = await page.evaluate(() => window.location.hash);
+  assert.equal(await page.getByRole("button", { name: "Back" }).count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(
+    await page.evaluate(() => window.location.hash),
+    detectedMeetingHash,
+    "Escape does not navigate away from a page",
+  );
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.waitForFunction(() => window.location.hash === "#/meetings");
+  await page.getByRole("heading", { name: "Today" }).waitFor({ state: "visible" });
+  const meetingsBeforeBackTest = await page.evaluate(() => window.voxly.getSnapshot())
+    .then((snapshot) => snapshot.workspace.meetings);
+  await page.evaluate(async () => {
+    const snapshot = await window.voxly.getSnapshot();
+    const base = snapshot.workspace.meetings[0];
+    if (!base) throw new Error("The mocked meeting fixture is unavailable.");
+    snapshot.workspace.meetings.push(...Array.from({ length: 12 }, (_, index) => ({
+      ...base,
+      id: `back-navigation-${index}`,
+      title: `Back navigation fixture ${index}`,
+      startsAt: new Date(Date.now() - index * 60_000).toISOString(),
+      attendees: [...base.attendees],
+      summary: "Mock summary for navigation testing.",
+      transcript: "Mock transcript for navigation testing.",
+      notes: "",
+    })));
+    await window.voxly.saveWorkspace(snapshot.workspace);
+  });
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.meetings.length === meetingsBeforeBackTest.length + 12,
+    "temporary meeting rows for scroll restoration",
+  );
+  await page.reload();
+  await page.waitForLoadState("domcontentloaded");
+  await page.getByRole("heading", { name: "Today" }).waitFor({ state: "visible" });
+  const scrollRegion = page.locator(".page-scroll");
+  await scrollRegion.evaluate((element) => { element.scrollTop = 260; });
+  const backFixtureRow = page.locator(".meeting-list-row").filter({ hasText: "Back navigation fixture 4" });
+  await backFixtureRow.scrollIntoViewIfNeeded();
+  const meetingsScrollBeforeDetail = await scrollRegion.evaluate((element) => element.scrollTop);
+  assert.ok(meetingsScrollBeforeDetail > 0, "the populated Meetings list is scrolled before opening a detail");
+  await backFixtureRow.click();
+  await page.getByRole("button", { name: "More meeting actions" }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.waitForFunction(() => window.location.hash === "#/meetings");
+  await page.getByRole("heading", { name: "Today" }).waitFor({ state: "visible" });
+  await page.waitForFunction(
+    (expectedScrollTop) => document.querySelector(".page-scroll")?.scrollTop === expectedScrollTop,
+    meetingsScrollBeforeDetail,
+  );
+  assert.equal(await scrollRegion.evaluate((element) => element.scrollTop), meetingsScrollBeforeDetail);
+  assert.equal(await page.getByRole("tab", { name: /All meetings/ }).getAttribute("aria-selected"), "true");
+  await page.evaluate(async (meetings) => {
+    const snapshot = await window.voxly.getSnapshot();
+    snapshot.workspace.meetings = meetings;
+    await window.voxly.saveWorkspace(snapshot.workspace);
+  }, meetingsBeforeBackTest);
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.meetings.length === meetingsBeforeBackTest.length,
+    "temporary navigation meetings removed",
+  );
+  const notchOpenedMeetingRow = page.getByRole("button", { name: /SQLite Migration Plan Review/ });
+  await notchOpenedMeetingRow.waitFor({ state: "visible" });
+  await notchOpenedMeetingRow.click();
+  await page.waitForFunction((hash) => window.location.hash === hash, detectedMeetingHash);
+  await page.locator(".meeting-detail-page h1").getByText("SQLite Migration Plan Review", { exact: true })
+    .waitFor({ state: "visible" });
+  await page.keyboard.press("Alt+ArrowLeft");
+  await page.waitForFunction(() => window.location.hash === "#/meetings");
+  await page.getByRole("heading", { name: "Today" }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: /SQLite Migration Plan Review/ }).click();
+  await page.waitForFunction((hash) => window.location.hash === hash, detectedMeetingHash);
+  await page.evaluate(() => window.dispatchEvent(new MouseEvent("auxclick", {
+    button: 3,
+    bubbles: true,
+    cancelable: true,
+  })));
+  await page.waitForFunction(() => window.location.hash === "#/meetings");
+  await page.getByRole("heading", { name: "Today" }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: /SQLite Migration Plan Review/ }).click();
+  await page.waitForFunction((hash) => window.location.hash === hash, detectedMeetingHash);
 
   const hasAppMenu = await application.evaluate(({ Menu }) => Menu.getApplicationMenu() !== null);
   assert.equal(hasAppMenu, false, "application menu bar is absent in production mode");
@@ -2222,6 +2829,63 @@ async function run() {
         assert.equal(tabLayout.accountGapsOk, true, `Settings (${tabLabel}) at ${width}px cards/sections have >= 16px vertical gap`);
       }
     }
+    const themeToggle = page.locator(".sidebar-theme-toggle");
+    const originalDark = (await themeToggle.getAttribute("aria-checked")) === "true";
+    for (const theme of ["light", "dark"]) {
+      const desiredDark = theme === "dark";
+      if (((await themeToggle.getAttribute("aria-checked")) === "true") !== desiredDark) {
+        await themeToggle.click();
+      }
+      for (const width of [920, 1024, 1280, 1920]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 820,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await page.evaluate(() => { window.location.hash = "#/conversations"; });
+        await page.waitForFunction(() => window.location.hash === "#/conversations");
+        await page.waitForTimeout(60);
+        const layout = await page.evaluate(() => {
+          const back = document.querySelector(".conversations-page-heading .app-back-button");
+          const intro = document.querySelector(".conversations-page-heading .page-intro");
+          const title = intro?.querySelector("h1");
+          const newButton = intro?.querySelector("button");
+          const threadList = document.querySelector(".conversation-workspace");
+          const scrollArea = document.querySelector(".page-scroll");
+          const overlaps = (a, b) => Boolean(
+            a && b && a.left < b.right - 1 && a.right > b.left + 1 &&
+            a.top < b.bottom - 1 && a.bottom > b.top + 1,
+          );
+          const rect = (element) => element?.getBoundingClientRect() ?? null;
+          const backRect = rect(back);
+          const titleRect = rect(title);
+          const buttonRect = rect(newButton);
+          const threadRect = rect(threadList);
+          return {
+            theme: document.documentElement.getAttribute("data-theme"),
+            documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            scrollOverflow: scrollArea.scrollWidth > scrollArea.clientWidth + 1,
+            backCount: document.querySelectorAll(".conversations-page-heading .app-back-button").length,
+            backWithinViewport: Boolean(backRect && backRect.left >= -1 && backRect.right <= window.innerWidth + 1),
+            backTitleOverlap: overlaps(backRect, titleRect),
+            backButtonOverlap: overlaps(backRect, buttonRect),
+            backThreadOverlap: overlaps(backRect, threadRect),
+          };
+        });
+        assert.equal(layout.theme, theme, `Conversations uses the ${theme} theme at ${width}px`);
+        assert.equal(layout.documentOverflow, false, `Conversations at ${width}px has no document overflow`);
+        assert.equal(layout.scrollOverflow, false, `Conversations at ${width}px has no page-scroll overflow`);
+        assert.equal(layout.backCount, 1, `Conversations has one Back to Home button at ${width}px`);
+        assert.equal(layout.backWithinViewport, true, `Back to Home stays inside the viewport at ${width}px`);
+        assert.equal(layout.backTitleOverlap, false, `Back to Home does not overlap the title at ${width}px`);
+        assert.equal(layout.backButtonOverlap, false, `Back to Home does not overlap New conversation at ${width}px`);
+        assert.equal(layout.backThreadOverlap, false, `Back to Home does not overlap the thread list at ${width}px`);
+      }
+    }
+    if (((await themeToggle.getAttribute("aria-checked")) === "true") !== originalDark) {
+      await themeToggle.click();
+    }
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: 920,
       height: 820,
@@ -2241,10 +2905,10 @@ async function run() {
     await cdp.detach().catch(() => undefined);
   }
   await page.evaluate((hash) => { window.location.hash = hash; }, detectedMeetingHash);
-  await detectedMeetingDetail.getByRole("button", { name: "All meetings" }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Back" }).waitFor({ state: "visible" });
   console.log("PASS: layout assertions at 920/1024/1280/1920 px and production menu bar removal");
 
-  await detectedMeetingDetail.getByRole("button", { name: "All meetings" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
   const detectedMeetingRow = page.getByRole("button", { name: /SQLite Migration Plan Review/ });
   await detectedMeetingRow.waitFor({ state: "visible" });
   await detectedMeetingRow.getByText(/The team agreed to keep the additive migration/).waitFor({ state: "visible" });
@@ -2322,7 +2986,9 @@ async function run() {
   await page.getByRole("heading", { name: "Find your first voice note" }).waitFor({ state: "visible" });
   assert.equal(await page.locator(".guide-step-card").count(), 3);
 
-  await page.getByRole("checkbox", { name: 'Mark "Use Ctrl+Shift hold-to-talk dictation" complete' }).click();
+  await page.getByRole("checkbox", {
+    name: 'Mark "Use Ctrl + Alt + Space hold-to-talk dictation" complete',
+  }).click();
   await page.locator(".guide-status-pill").getByText("1/3 steps").waitFor({ state: "visible" });
 
   await page.getByRole("button", { name: /Next: Write emails by voice/ }).click();
@@ -2350,7 +3016,7 @@ async function run() {
   await page.getByRole("checkbox", { name: 'Mark "Copy results anytime from History" complete' }).click();
   await page.locator(".guide-status-pill").getByText("Completed").waitFor({ state: "visible" });
 
-  await page.getByRole("button", { name: "All guides" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
   assert.equal(await page.getByTestId("guides-hero-progress").innerText(), "1 of 5 guides complete");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.waitForFunction(
@@ -2363,6 +3029,17 @@ async function run() {
   application = null;
   ({ instance: application, page } = await launchApp());
   await navigate("Guides", "Guides for the curious.");
+  assert.equal(
+    (await page.evaluate(() => window.voxly.getSnapshot())).workspace.preferences.shortcutAccelerator,
+    "ctrl-alt-space",
+    "the selected voice shortcut preset persists across a cold restart",
+  );
+  assert.equal(await page.locator(".sidebar-shortcut-hint kbd").innerText(), "Ctrl + Alt + Space");
+  await page.locator('.tutorial-card[data-guide-id="first-voice-note"]').click();
+  await page.getByRole("checkbox", {
+    name: 'Mark "Use Ctrl + Alt + Space hold-to-talk dictation" complete',
+  }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Back" }).click();
   assert.equal(await page.getByTestId("guides-hero-progress").innerText(), "1 of 5 guides complete");
   assert.equal(
     await page.locator('.tutorial-card[data-guide-id="write-emails-by-voice"] .tutorial-step-count').innerText(),
@@ -2373,7 +3050,7 @@ async function run() {
   await page.getByRole("button", { name: "Reset guide" }).click();
   await page.locator('[data-testid="toast-item"][data-variant="info"]').filter({ hasText: "Guide progress reset" }).waitFor({ state: "visible" });
   await page.locator(".guide-status-pill").getByText("0/3 steps").waitFor({ state: "visible" });
-  await page.getByRole("button", { name: "All guides" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
   assert.equal(await page.getByTestId("guides-hero-progress").innerText(), "0 of 5 guides complete");
 
   // Switching back to the primary account preserves its own isolated guide progress
@@ -2486,7 +3163,7 @@ async function run() {
   await reminderPromptPage.getByText("Recording in progress", { exact: true }).waitFor({ state: "visible" });
   assert.deepEqual(
     await reminderPromptPage.evaluate(() => window.__meetingCaptureCounts()),
-    { microphoneCaptureCount: 1 },
+    { displayCaptureCount: 0, microphoneCaptureCount: 1 },
     "calendar reminder starts capture only after the Record meeting click",
   );
   console.log("PASS: mocked calendar reminders support real mouse Dismiss, Snooze, and Record actions");
@@ -2494,6 +3171,31 @@ async function run() {
   console.log("PASS: mocked Groq shortcut pipeline inserts dictation, assistant, and email results exactly once; OFF setting preserves Copy");
   console.log("PASS: meeting notch widths, busy/stale capture recovery, and English summary with original Roman Urdu transcript");
 
+  await page.evaluate(async () => {
+    const snapshot = await window.voxly.getSnapshot();
+    snapshot.workspace.conversations = [];
+    await window.voxly.saveWorkspace(snapshot.workspace);
+  });
+  await waitForWorkspace(
+    (snapshot) => snapshot.workspace?.conversations.length === 0,
+    "temporary shortcut conversations cleaned up",
+  );
+  await application.close();
+  application = null;
+  const legacyShortcutDatabase = new DatabaseSync(databasePath);
+  legacyShortcutDatabase.prepare(
+    "UPDATE profile_and_settings SET shortcut_accelerator = ? WHERE id = 1",
+  ).run("Control+Alt+F9");
+  legacyShortcutDatabase.exec("PRAGMA user_version = 18");
+  legacyShortcutDatabase.close();
+  ({ instance: application, page } = await launchApp());
+  const migratedShortcut = await page.evaluate(() => window.voxly.getSnapshot());
+  assert.equal(
+    migratedShortcut.workspace.preferences.shortcutAccelerator,
+    "ctrl-shift",
+    "a legacy free-text shortcut migrates to the default preset on startup",
+  );
+  assert.deepEqual(migratedShortcut.workspace.conversations, []);
   await application.close();
   application = null;
   const finalDatabase = inspectDatabase();

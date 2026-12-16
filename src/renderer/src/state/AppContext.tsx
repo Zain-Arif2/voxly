@@ -32,6 +32,7 @@ import {
   DEFAULT_WEB_SPEECH_PREVIEW_CONSENT_GRANTED,
   DEFAULT_WEB_SPEECH_PREVIEW_ENABLED,
 } from "../../../shared/speechPreviewPolicy";
+import { normalizeVoiceShortcutPreset } from "../../../shared/voiceShortcuts";
 
 const THEME_CACHE_KEY = "voxly.theme.v1";
 
@@ -57,11 +58,12 @@ const initialState: WorkspaceState = {
     popupSoundsEnabled: true,
     holdToTalkEnabled: false,
     shortcutMode: "hold",
-    shortcutAccelerator: "Control+Shift",
+    shortcutAccelerator: "ctrl-shift",
     appAwareToneEnabled: true,
     rewriteShortcutAccelerator: "",
     rewriteSelectionConsentGranted: false,
     insertResultsAutomatically: true,
+    promptResultsAutoInsert: false,
     autoCreateGmailDraft: false,
     gmailAutoDraftConsentGranted: false,
     gmailAutoDraftConsentDeclined: false,
@@ -120,6 +122,7 @@ function normalizeWorkspace(value: Partial<WorkspaceState>): WorkspaceState {
     preferences: {
       ...initialState.preferences,
       ...preferences,
+      shortcutAccelerator: normalizeVoiceShortcutPreset(preferences.shortcutAccelerator),
       notchEnabled: preferences.notchEnabled ?? true,
       theme: preferences.theme === "light" || preferences.theme === "dark" || preferences.theme === "system"
         ? preferences.theme
@@ -145,6 +148,7 @@ function normalizeWorkspace(value: Partial<WorkspaceState>): WorkspaceState {
       meetingRecordingConsentGranted: preferences.meetingRecordingConsentGranted ?? false,
       calendarConnectBannerDismissed: preferences.calendarConnectBannerDismissed ?? false,
       insertResultsAutomatically: preferences.insertResultsAutomatically ?? true,
+      promptResultsAutoInsert: preferences.promptResultsAutoInsert ?? false,
       autoCreateGmailDraft: preferences.autoCreateGmailDraft ?? false,
       gmailAutoDraftConsentGranted: preferences.gmailAutoDraftConsentGranted ?? false,
       gmailAutoDraftConsentDeclined: preferences.gmailAutoDraftConsentDeclined ?? false,
@@ -437,6 +441,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const next: WorkspaceState = {
         ...current,
         preferences: { ...current.preferences, ...preferences },
+      };
+      snapshotPersistenceSkips.current.add(next);
+      return next;
+    });
+  }), []);
+
+  useEffect(() => window.voxly.onShortcutConversationSaved((conversation) => {
+    setState((current) => {
+      if (current.conversations.some((item) => item.id === conversation.id)) return current;
+      const next = {
+        ...current,
+        conversations: [conversation, ...current.conversations],
       };
       snapshotPersistenceSkips.current.add(next);
       return next;

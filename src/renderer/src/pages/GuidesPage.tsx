@@ -25,6 +25,7 @@ import {
 } from "../../../shared/guides";
 import { useApp } from "../state/AppContext";
 import { useGuideProgress } from "../guides/GuideProgressContext";
+import { getVoiceShortcutPreset } from "../../../shared/voiceShortcuts";
 
 function GuideIcon({ name, size = 22 }: { name: GuideIconName; size?: number }) {
   switch (name) {
@@ -80,6 +81,8 @@ export function GuidesPage() {
   const prevGuide: GuideDefinition | undefined = activeIndex > 0 ? GUIDES[activeIndex - 1] : undefined;
   const nextGuide: GuideDefinition | undefined =
     activeIndex >= 0 && activeIndex < GUIDES.length - 1 ? GUIDES[activeIndex + 1] : undefined;
+  const shortcutLabel = getVoiceShortcutPreset(state.preferences.shortcutAccelerator).label;
+  const withShortcutLabel = (text: string) => text.replace(/Ctrl\+Shift/g, shortcutLabel);
 
   function resolveTryItRoute(action: GuideTryItAction): string {
     if (action.route !== "/meetings") return action.route;
@@ -94,7 +97,7 @@ export function GuidesPage() {
       label: "Try a voice capture",
       route: "/",
       highlightTarget: "voice-studio",
-      toastHint: "Voice Studio is focused — click Start capture or hold Ctrl+Shift when ready.",
+      toastHint: `Voice Studio is focused — click Start capture or hold ${shortcutLabel} when ready.`,
     });
   }
 
@@ -104,9 +107,6 @@ export function GuidesPage() {
         <div className="empty-state card">
           <h3>Guide not found</h3>
           <p>Return to the Guides overview to pick a lesson.</p>
-          <button type="button" className="button button-primary" onClick={() => navigate("/tutorials")}>
-            <ArrowLeft size={15} /> All guides
-          </button>
         </div>
       </div>
     );
@@ -119,13 +119,6 @@ export function GuidesPage() {
     return (
       <div className="page-content guides-page">
         <div className="guide-detail-topbar">
-          <button
-            type="button"
-            className="back-link"
-            onClick={() => navigate("/tutorials")}
-          >
-            <ArrowLeft size={15} /> All guides
-          </button>
           <div className="guide-detail-meta-actions">
             <span className={`guide-status-pill${summary.isCompleted ? " completed" : ""}`}>
               {summary.isCompleted ? (
@@ -153,8 +146,8 @@ export function GuidesPage() {
           </div>
           <div className="guide-detail-copy">
             <span className="eyebrow">{activeGuide.timeLabel} GUIDE</span>
-            <h1 id="guide-detail-title">{activeGuide.title}</h1>
-            <p>{activeGuide.summary}</p>
+            <h1 id="guide-detail-title">{withShortcutLabel(activeGuide.title)}</h1>
+            <p>{withShortcutLabel(activeGuide.summary)}</p>
           </div>
           <ProgressRing completed={summary.completedCount} total={summary.totalCount} />
         </section>
@@ -173,7 +166,7 @@ export function GuidesPage() {
                     type="button"
                     role="checkbox"
                     aria-checked={done}
-                    aria-label={`Mark "${step.title}" complete`}
+                    aria-label={`Mark "${withShortcutLabel(step.title)}" complete`}
                     className={`guide-step-check${done ? " checked" : ""}`}
                     onClick={() => void toggleStep(activeGuide.id, step.id, !done)}
                   >
@@ -181,10 +174,10 @@ export function GuidesPage() {
                   </button>
                   <div className="guide-step-copy">
                     <div className="guide-step-title-row">
-                      <h2>{step.title}</h2>
+                      <h2>{withShortcutLabel(step.title)}</h2>
                       {done && <span className="guide-step-done-label">Completed</span>}
                     </div>
-                    <p>{step.description}</p>
+                    <p>{withShortcutLabel(step.description)}</p>
                   </div>
                 </div>
                 {step.tryIt && (
@@ -223,15 +216,7 @@ export function GuidesPage() {
             >
               Next: {nextGuide.title} <ArrowRight size={15} />
             </button>
-          ) : (
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={() => navigate("/tutorials")}
-            >
-              Back to all guides <ArrowRight size={15} />
-            </button>
-          )}
+          ) : <span />}
         </nav>
       </div>
     );
@@ -298,10 +283,10 @@ export function GuidesPage() {
               </div>
               <div className="tutorial-card-copy">
                 <div className="tutorial-card-meta-row">
-                  <h3>{guide.title}</h3>
+                  <h3>{withShortcutLabel(guide.title)}</h3>
                   <ProgressRing completed={summary.completedCount} total={summary.totalCount} />
                 </div>
-                <p>{guide.summary}</p>
+                <p>{withShortcutLabel(guide.summary)}</p>
                 <div className="tutorial-card-footer">
                   <span className={`tutorial-step-count${summary.isCompleted ? " completed" : ""}`}>
                     {summary.isCompleted ? (

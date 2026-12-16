@@ -24,8 +24,10 @@ import { LocalSqliteStore } from "./store";
 import {
   classifyAssistantIntent,
   detectVoiceLanguage,
+  formatPersonalizedGreeting,
   getAssistantAbilityQuestion,
 } from "../shared/voiceIntent";
+import { formatVoicePromptResponse, usesCodingPromptTone, voicePromptToneInstruction } from "../shared/voicePrompt";
 import {
   composeEmailDraftWithRetry,
   formatEmailDraft,
@@ -40,6 +42,7 @@ import { persistHistoryAndNotify } from "./historyNotification";
 import {
   isMetaReply,
   isNoSpeechTranscript,
+  isInsufficientAudioSignal,
   isWhisperPromptAllowed,
   shouldSkipDictationCleanup,
   type AudioSignalSummary,
@@ -243,6 +246,27 @@ export class GroqService {
     const session = this.takeSession(sessionId);
     const startedAt = session.startedAt;
     const durationSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    const totalDurationMs = session.segments.reduce((total, segment) => total + (segment.durationMs ?? 0), 0);
+    const weightedEnergy = session.segments.reduce(
+      (total, segment) => total + (segment.rms ?? 0) ** 2 * (segment.durationMs ?? 0),
+      0,
+    );
+    const signal: AudioSignalSummary = {
+      durationMs: totalDurationMs,
+      rms: totalDurationMs > 0 ? Math.sqrt(weightedEnergy / totalDurationMs) : 0,
+      peak: Math.max(0, ...session.segments.map((segment) => segment.peak ?? 0)),
+    };
+    if (isInsufficientAudioSignal(signal)) {
+      return {
+        mode: processingMode === "assistant" ? "assistant" : processingMode === "prompt" ? "prompt" : "dictation",
+        title: "Didn't catch that",
+        inputText: "",
+        outputText: "",
+        createdAt: new Date().toISOString(),
+        durationSeconds,
+        noSpeech: true,
+      };
+    }
     const originalInputText = await this.transcribeSegments(
       session.segments,
       session.preferences?.speechLanguage ?? "roman-urdu-english",
@@ -273,7 +297,7 @@ export class GroqService {
           ? classifiedIntent === "dictation" ? "question" : classifiedIntent
           : null;
     const mode: VoiceMode = processingMode === "shortcut"
-      ? assistantIntent ? "assistant" : "dictation"
+      ? assistantIntent === "prompt_request" ? "prompt" : assistantIntent ? "assistant" : "dictation"
       : processingMode === "selection-rewrite" ? "assistant" : processingMode as VoiceMode;
     let assistantResult: AssistantResult | undefined;
     let outputText: string;
@@ -327,10 +351,17 @@ export class GroqService {
     } else {
       outputText = await this.transformText(mode, inputText, session.preferences, {
         useShortcutModel: processingMode === "shortcut",
+        ...(assistantIntent === "prompt_request" || mode === "prompt"
+          ? {
+              intent: "prompt_request" as const,
+              appContext: context.appContext,
+              appAwareToneEnabled: session.preferences?.appAwareToneEnabled ?? true,
+            }
+          : {}),
       });
     }
     const createdAt = new Date().toISOString();
-    const title = titleFromText(originalInputText, mode);
+    const title = assistantIntent === "greeting" ? "Voxly · Assistant" : titleFromText(originalInputText, mode);
     const historyEntry: HistoryEntry = {
       id: createId("history"),
       mode,
@@ -602,6 +633,12 @@ export class GroqService {
     const input = request.trim();
     if (!input || input.length > 12_000) {
       throw new Error("The assistant request must contain 1–12,000 characters.");
+    }
+    if (intent === "greeting") {
+      return {
+        intent,
+        text: formatPersonalizedGreeting(context.profileName ?? ""),
+      };
     }
     if (intent === "capabilities") {
       const state = context.getCapabilities
@@ -927,15 +964,24 @@ export class GroqService {
     options: ChatCompletionOptions,
   ): Promise<string> {
     if (mode === "dictation" && shouldSkipDictationCleanup(inputText)) return inputText;
+    const isPromptGeneration = mode === "prompt" || options.intent === "prompt_request";
+    const codingPromptTone = isPromptGeneration && usesCodingPromptTone({
+      appContext: options.appContext,
+      appAwareToneEnabled: options.appAwareToneEnabled ?? preferences?.appAwareToneEnabled ?? true,
+    });
     const systemInstructions = [
-      modeInstructions(mode),
+      modeInstructions(mode, options.intent),
       options.intent ? intentInstructions(options.intent) : "",
+      isPromptGeneration ? voicePromptToneInstruction({
+        appContext: options.appContext,
+        appAwareToneEnabled: options.appAwareToneEnabled ?? preferences?.appAwareToneEnabled ?? true,
+      }) : "",
       mode === "assistant" ? "Return plain text, no markdown." : "",
       options.appContext && (options.appAwareToneEnabled ?? preferences?.appAwareToneEnabled ?? true)
         ? `The active application is ${options.appContext.appName} and its local window category is ${options.appContext.category}. Use only this app name/category to choose formatting and tone; do not infer or request other app content.`
         : "",
     ].filter(Boolean).join("\n\n");
-    const personalizedRules = preferences
+    const personalizedRules = preferences && !isPromptGeneration
       ? [
           preferences.customInstructions
             ? `Custom instructions: ${preferences.customInstructions}`
@@ -954,16 +1000,24 @@ export class GroqService {
           .join("\n")
       : "";
 
-    const preprocessed = expandSpokenSnippets(inputText, preferences?.snippets ?? []);
+    const preprocessed = isPromptGeneration
+      ? inputText
+      : expandSpokenSnippets(inputText, preferences?.snippets ?? []);
     const userContent = options.intent === "rewrite" && options.selectedText
       ? `Spoken instruction: ${preprocessed}\n\nSelected text to rewrite:\n${options.selectedText}\n\nReturn only the revised selected text.`
       : preprocessed;
     const result = await this.chatCompletion([
-      { role: "system", content: `${systemInstructions}\n\n${languagePreservationRule}\n\n${personalizedRules}` },
+      {
+        role: "system",
+        content: `${systemInstructions}\n\n${isPromptGeneration ? "All prompt content must be in English." : languagePreservationRule}\n\n${personalizedRules}`,
+      },
       { role: "user", content: userContent },
-    ], false, options);
+    ], isPromptGeneration, options);
     const cleaned = result.trim();
     if (!cleaned) throw new Error("The language model returned an empty result.");
+    if (isPromptGeneration) {
+      return formatVoicePromptResponse(cleaned, codingPromptTone);
+    }
     if (isMetaReply(cleaned)) {
       return mode === "dictation"
         ? inputText
@@ -1186,7 +1240,7 @@ export class GroqService {
 const languagePreservationRule =
   "Preserve the speaker's language and script. Never translate unless the speaker explicitly asks for translation. English remains English. Roman Urdu remains Roman Urdu in Latin script, including mixed Urdu/English phrases; Urdu-script input remains Urdu script.";
 
-function modeInstructions(mode: VoiceMode): string {
+function modeInstructions(mode: VoiceMode, intent?: AssistantIntent): string {
   if (mode === "dictation") {
     return [
       "Clean up spoken dictation for direct insertion into another app.",
@@ -1204,16 +1258,25 @@ function modeInstructions(mode: VoiceMode): string {
       "Do not invent personal facts, commitments, recipients, dates, or technical details absent from the request.",
     ].join(" ");
   }
+  if (mode === "prompt" || intent === "prompt_request") {
+    return [
+      "Turn only the user's request into one concise, cohesive, ready-to-paste paragraph prompt.",
+      "Write the prompt in English regardless of the language or script spoken.",
+      "Use only details the user actually provided. Never invent filenames, component names, code details, requirements, or project context.",
+      "Include the task, relevant context, and any critical assumption naturally in the paragraph, without headings, markdown, bullets, preamble, or explanation.",
+      "Respond only as a JSON object with string fields prompt and assumption. Use an empty assumption when none is necessary; otherwise provide one short assumption without guessing.",
+    ].join(" ");
+  }
   return [
     "Transform the spoken thought into a useful, specific prompt.",
-    "Return exactly these five labeled sections in order: Role, Task, Context, Constraints, Output Format.",
-    "Use the same language and script as the speaker for each section's content.",
+    "Return one concise, cohesive English paragraph with no markdown headings, bullets, preamble, or explanation.",
     "Do not invent context, facts, requirements, or output constraints.",
   ].join(" ");
 }
 
 function intentInstructions(intent: AssistantIntent): string {
   const instructions: Record<AssistantIntent, string> = {
+    greeting: "Reply with Voxly's short greeting, personalized with the active profile's first name when available.",
     email_draft:
       "Create a complete email draft with a clear subject, greeting, body, and sign-off. Never send or modify mail. Use an empty recipient unless the user explicitly spoke an email address.",
     short_message:
@@ -1226,6 +1289,8 @@ function intentInstructions(intent: AssistantIntent): string {
       "Summarize only the information the user supplied. Use clear notes or key points and do not invent facts.",
     code_prompt:
       "If code is requested, provide directly usable code; if a technical prompt is requested, provide a clear reusable prompt. Do not claim to execute or test code.",
+    prompt_request:
+      "Return the requested prompt as structured English content using the requested sections. Preserve only the user's stated intent and requirements.",
     capabilities:
       "Answer only with Voxly capabilities that are enabled and connected for this user.",
     question:

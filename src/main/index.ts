@@ -17,7 +17,7 @@ import {
   Tray,
 } from "electron";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   DEFAULT_MEETING_DETECTION_APPS,
   MEETING_DETECTION_APPS,
@@ -29,6 +29,7 @@ import type {
   AudioSegment,
   CalendarStateSnapshot,
   ConversationMessage,
+  Conversation,
   Contact,
   GmailEmailDraft,
   GmailDraftResult,
@@ -64,6 +65,15 @@ import { MeetingReminderService } from "./meetingReminders.ts";
 import { processMeetingAfterStop, revealMeetingForUserAction } from "./meetingCompletion.ts";
 import { formatEmailDraft } from "../shared/emailDraft";
 import { createGmailDraftAfterConfirmation } from "./gmailDraftConfirmation";
+import { installBundledEnvironment } from "./bundledEnvironment";
+import { configureVoiceShortcutHook } from "./shortcutHook";
+import {
+  DEFAULT_VOICE_SHORTCUT_PRESET,
+  getVoiceShortcutPreset,
+  getVoiceShortcutPresetById,
+  normalizeVoiceShortcutPreset,
+} from "../shared/voiceShortcuts.ts";
+import { addTrayIconRepresentations, resolveAppIconPath } from "./appIcon";
 import {
   MeetingDetector,
   readWindowsMeetingSnapshot,
@@ -108,6 +118,8 @@ const activeAudioCueOwners = new Map<string, number>();
 const audioCueWaiters = new Set<() => void>();
 let pendingAudioCaptureStarts = 0;
 let tray: Tray | null = null;
+let trayCreationAttempted = false;
+let trayCreationError: string | null = null;
 let windowBoundsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let isQuitting = false;
 let closeToTray = true;
@@ -122,7 +134,16 @@ let queuedReminderPrompt: MeetingPrompt | null = null;
 let googleAuth: GoogleAuthService;
 let paste: PasteService;
 let shortcuts: ShortcutManager;
+let voiceShortcutPresetId = DEFAULT_VOICE_SHORTCUT_PRESET;
+let trayIconIsEmpty = true;
+let trayMenuLabels: string[] = [];
 let meetingDetector: MeetingDetector;
+const VOXLY_APP_ID = "com.voxly.app";
+const appIconPath = resolveAppIconPath(resolve(__dirname, "../.."));
+app.setAppUserModelId(VOXLY_APP_ID);
+if (process.env.VOXYLY_SMOKE_USER_DATA && app.isPackaged) {
+  app.setPath("userData", resolve(process.env.VOXYLY_SMOKE_USER_DATA));
+}
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   app.quit();
@@ -155,11 +176,15 @@ let voiceOverlayStartPending = false;
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 interface VoxlyE2ETestHooks {
+  getUserDataPath(): string;
   googleStatus: GoogleIntegrationStatus;
   pasteTargetApp: string | null;
   selectionText: string;
   gmailDraftShouldFail: boolean;
   pasteCalls: Array<{ sessionId: string; text: string; automatic: boolean }>;
+  copiedTexts: string[];
+  mockCopyText(text: string): void;
+  getCopiedTexts(): string[];
   gmailDraftCalls: GmailEmailDraft[];
   openedExternalUrls: string[];
   calendarEvents: GoogleCalendarEvent[];
@@ -285,6 +310,7 @@ function showMeetingCompletionNotification(
   const notification = new Notification({
     title: prompt.stage === "ready" ? "Summary ready" : "Meeting summary",
     body: prompt.stage === "failed" ? "Couldn't finish the summary" : prompt.title,
+    icon: appIconPath,
   });
   notification.on("click", () => openMeetingFromUserAction(prompt.meetingId));
   notification.show();
@@ -323,7 +349,11 @@ function showReminderFallback(prompt: Extract<MeetingPrompt, { kind: "reminder" 
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
     broadcastAppToast({ variant: "info", message });
   } else if (Notification.isSupported()) {
-    new Notification({ title: "Voxly meeting reminder", body: message }).show();
+    new Notification({
+      title: "Voxly meeting reminder",
+      body: message,
+      icon: appIconPath,
+    }).show();
   } else {
     broadcastAppToast({ variant: "info", message });
   }
@@ -340,11 +370,16 @@ function positionTopMiddle(window: BrowserWindow, topOffset = 0): void {
   if (bounds.x !== x || bounds.y !== y) window.setPosition(x, y, false);
 }
 
+function isSilentSpeechNotice(state: NotchOverlayState): boolean {
+  return state.phase === "error" && state.message === "Didn't catch that. Try speaking a little longer.";
+}
+
 function getShortcutOverlaySize(
   phase: NotchOverlayState["phase"],
   requestedWidth?: number,
   requestedHeight?: number,
   currentBounds?: Electron.Rectangle,
+  silentNotice = false,
 ): { width: number; height: number; workArea: Electron.Rectangle } {
   const display = currentBounds
     ? screen.getDisplayMatching(currentBounds)
@@ -358,8 +393,8 @@ function getShortcutOverlaySize(
       return { width: 220, height: 38, workArea };
     case "result": {
       const maxHeight = Math.max(1, Math.min(380, workArea.height));
-      const maxWidth = Math.max(1, Math.min(680, workArea.width));
-      const minWidth = Math.min(320, maxWidth);
+      const maxWidth = Math.max(1, Math.min(500, workArea.width));
+      const minWidth = Math.min(190, maxWidth);
       const requestedW = typeof requestedWidth === "number" && Number.isFinite(requestedWidth)
         ? requestedWidth
         : 320;
@@ -373,7 +408,9 @@ function getShortcutOverlaySize(
       };
     }
     case "error":
-      return { width: 320, height: 48, workArea };
+      // Leave room below the 53px notice for its rounded accent glow; native
+      // transparent window bounds otherwise clip the shadow into a flat edge.
+      return { width: 320, height: silentNotice ? 84 : 48, workArea };
   }
 }
 
@@ -382,8 +419,9 @@ function resizeShortcutOverlay(
   phase: NotchOverlayState["phase"],
   requestedWidth?: number,
   requestedHeight?: number,
+  silentNotice = false,
 ): void {
-  const size = getShortcutOverlaySize(phase, requestedWidth, requestedHeight, window.getBounds());
+  const size = getShortcutOverlaySize(phase, requestedWidth, requestedHeight, window.getBounds(), silentNotice);
   const bounds = window.getBounds();
   const minX = size.workArea.x;
   const maxX = Math.max(minX, size.workArea.x + size.workArea.width - size.width);
@@ -482,6 +520,7 @@ function createMainWindow(savedBounds?: SavedWindowBounds | null): void {
     autoHideMenuBar: !isDevelopment,
     show: false,
     title: "Voxly",
+    icon: appIconPath,
     backgroundColor: "#fbfbed",
     webPreferences: {
       preload: join(__dirname, "../preload/index.cjs"),
@@ -695,6 +734,8 @@ function ensureShortcutOverlay(): Promise<BrowserWindow> {
     notchState.phase,
     notchState.phase === "result" ? notchState.width : undefined,
     notchState.phase === "result" ? notchState.height : undefined,
+    undefined,
+    isSilentSpeechNotice(notchState),
   );
   const overlay = new BrowserWindow({
     width: initialSize.width,
@@ -720,6 +761,7 @@ function ensureShortcutOverlay(): Promise<BrowserWindow> {
     notchState.phase,
     notchState.phase === "result" ? notchState.width : undefined,
     notchState.phase === "result" ? notchState.height : undefined,
+    isSilentSpeechNotice(notchState),
   );
   overlay.setAlwaysOnTop(true, "screen-saver");
   overlay.setIgnoreMouseEvents(true, { forward: true });
@@ -779,6 +821,7 @@ function presentShortcutOverlay(overlay: BrowserWindow): void {
     notchState.phase,
     notchState.phase === "result" ? notchState.width : undefined,
     notchState.phase === "result" ? notchState.height : undefined,
+    isSilentSpeechNotice(notchState),
   );
   overlay.showInactive();
   overlay.setIgnoreMouseEvents(true, { forward: true });
@@ -851,6 +894,7 @@ async function applyNotchSettings(settings: NotchSettings): Promise<void> {
       notchState.phase,
       notchState.phase === "result" ? notchState.width : undefined,
       notchState.phase === "result" ? notchState.height : undefined,
+      isSilentSpeechNotice(notchState),
     );
     overlay.showInactive();
   }
@@ -904,13 +948,25 @@ function updateNotchOverlayState(state: NotchOverlayState, allowIdle = false): v
     const bounds = shortcutOverlayWindow.getBounds();
     const requestedWidth = state.phase === "result" ? state.width : undefined;
     const requestedHeight = state.phase === "result" ? state.height : undefined;
-    const expectedSize = getShortcutOverlaySize(state.phase, requestedWidth, requestedHeight, bounds);
+    const expectedSize = getShortcutOverlaySize(
+      state.phase,
+      requestedWidth,
+      requestedHeight,
+      bounds,
+      isSilentSpeechNotice(state),
+    );
     if (
       previousPhase !== state.phase ||
       bounds.width !== expectedSize.width ||
       bounds.height !== expectedSize.height
     ) {
-      resizeShortcutOverlay(shortcutOverlayWindow, state.phase, requestedWidth, requestedHeight);
+      resizeShortcutOverlay(
+        shortcutOverlayWindow,
+        state.phase,
+        requestedWidth,
+        requestedHeight,
+        isSilentSpeechNotice(state),
+      );
     }
   }
   if (
@@ -1171,19 +1227,37 @@ function createMeetingDetector(
 }
 
 function createTray() {
-  const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="10" fill="#6158e8"/><path d="M10 17v-2a6 6 0 0 1 12 0v2M10 17v3h3v-6h-3m12 3v3h-3v-6h3" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  const icon = nativeImage.createFromDataURL(
-    `data:image/svg+xml;base64,${Buffer.from(iconSvg).toString("base64")}`,
-  );
-  tray = new Tray(icon);
-  tray.setToolTip("Voxly");
-  tray.setContextMenu(
+  trayCreationAttempted = true;
+  try {
+    const source = nativeImage.createFromPath(appIconPath);
+    if (source.isEmpty()) throw new Error("The Voxly application icon could not be loaded.");
+    const icon = nativeImage.createEmpty();
+    addTrayIconRepresentations(source, icon);
+    trayIconIsEmpty = icon.isEmpty();
+    if (trayIconIsEmpty) throw new Error("The Voxly tray icon could not be loaded.");
+    tray = new Tray(icon);
+    tray.setToolTip("Voxly");
+    updateTrayMenu();
+    tray.on("click", showMainWindow);
+  } catch (error) {
+    trayCreationError = error instanceof Error ? error.message : "Unknown tray initialization error.";
+    console.error("Could not create the Voxly system tray icon.", trayCreationError);
+  }
+}
+
+function updateTrayMenu() {
+  const shortcutLabel = getVoiceShortcutPreset(voiceShortcutPresetId).label;
+  trayMenuLabels = ["Open Voxly", `Voice shortcut: ${shortcutLabel}`, "Quit Voxly"];
+  tray?.setContextMenu(
     Menu.buildFromTemplate([
-      { label: "Show Voxly", click: showMainWindow },
-      { label: "Open voice widget", click: createFloatingWidget },
+      { label: trayMenuLabels[0], click: showMainWindow },
+      {
+        label: trayMenuLabels[1],
+        enabled: false,
+      },
       { type: "separator" },
       {
-        label: "Quit",
+        label: trayMenuLabels[2],
         click: () => {
           isQuitting = true;
           app.quit();
@@ -1191,7 +1265,6 @@ function createTray() {
       },
     ]),
   );
-  tray.on("double-click", showMainWindow);
 }
 
 ipcMain.handle("app:get-version", () => app.getVersion());
@@ -1274,6 +1347,29 @@ ipcMain.handle("app:begin-dictation", () => {
   spotlightWindow?.close();
 });
 ipcMain.handle("app:close-spotlight", () => spotlightWindow?.close());
+ipcMain.handle("app:open-conversations", async (event, value: unknown) => {
+  if (BrowserWindow.fromWebContents(event.sender) !== shortcutOverlayWindow) {
+    throw new Error("Opening a saved shortcut conversation is available only from its result card.");
+  }
+  const conversationId = assertString(value, "conversation identifier");
+  const snapshot = await store.getSnapshot();
+  if (!snapshot.workspace?.conversations.some((conversation) => conversation.id === conversationId)) {
+    throw new Error("That shortcut conversation is no longer available.");
+  }
+  await createMainWindowFromSavedBounds();
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) throw new Error("The Voxly window is not available.");
+  const send = () => {
+    if (mainWindow === window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send("navigation:open-conversation", conversationId);
+    }
+  };
+  if (window.webContents.isLoading()) {
+    window.webContents.once("did-finish-load", () => setTimeout(send, 0));
+  } else {
+    send();
+  }
+});
 ipcMain.handle("app:minimize", (event) => {
   const senderWindow = BrowserWindow.fromWebContents(event.sender);
   if (senderWindow === floatingWindow) floatingWindow?.hide();
@@ -1965,7 +2061,7 @@ ipcMain.handle("audio:process-voice-session", async (event, sessionId: string, m
           };
         },
       }
-    : mode === "shortcut" || mode === "assistant"
+    : mode === "shortcut" || mode === "assistant" || mode === "prompt"
       ? {
           appContext: (await store.getSnapshot()).workspace?.preferences.appAwareToneEnabled === false
             ? null
@@ -1983,6 +2079,41 @@ ipcMain.handle("audio:process-voice-session", async (event, sessionId: string, m
       : {};
   const result = await groq.processVoiceSession(id, mode, onAssistantToken, context);
   if (mode === "shortcut" && sessionAccountKey) shortcutSessionAccounts.set(id, sessionAccountKey);
+  if (
+    mode === "shortcut" &&
+    result.mode === "assistant" &&
+    result.assistantResult &&
+    result.assistantResult.intent !== "greeting" &&
+    sessionAccountKey
+  ) {
+    const conversationId = `shortcut-${id}`;
+    const title = result.inputText.slice(0, 42);
+    const conversation: Conversation = {
+      id: conversationId,
+      title,
+      updatedAt: result.createdAt,
+      messages: [
+        {
+          id: `${conversationId}-user`,
+          role: "user",
+          content: result.inputText,
+          createdAt: result.createdAt,
+        },
+        {
+          id: `${conversationId}-assistant`,
+          role: "assistant",
+          content: result.outputText,
+          createdAt: result.createdAt,
+        },
+      ],
+    };
+    await store.saveShortcutAssistantConversation(conversation, sessionAccountKey);
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send("workspace:shortcut-conversation-saved", conversation);
+      }
+    }
+  }
   const emailDraft = result.assistantResult?.email;
   if (mode === "shortcut" && emailDraft) {
     if (emailDraft.compositionError) {
@@ -2160,17 +2291,25 @@ ipcMain.handle("paste:text", (_event, sessionId: string, text: string) => {
     assertString(text, "text"),
   );
 });
-ipcMain.handle("paste:auto-insert-shortcut-result", async (event, sessionId: unknown, text: unknown) => {
+ipcMain.handle("paste:auto-insert-shortcut-result", async (event, sessionId: unknown, text: unknown, kind?: unknown) => {
   if (BrowserWindow.fromWebContents(event.sender) !== shortcutOverlayWindow) {
     return skippedShortcutInsert("The shortcut result could not be inserted.");
   }
   const id = assertString(sessionId, "session identifier");
   const value = assertString(text, "text");
+  if (kind !== undefined && kind !== "prompt") return skippedShortcutInsert("The shortcut result could not be inserted.");
   const preferences = (await store.getSnapshot()).workspace?.preferences;
   if (!preferences) return skippedShortcutInsert("Sign in before inserting a shortcut result.");
-  if (decideShortcutAutoInsert(preferences.insertResultsAutomatically ?? true, value) === "skip") {
+  const autoInsertEnabled = kind === "prompt"
+    ? preferences.promptResultsAutoInsert ?? false
+    : preferences.insertResultsAutomatically ?? true;
+  if (decideShortcutAutoInsert(autoInsertEnabled, value) === "skip") {
     return skippedShortcutInsert(
-      value.trim() ? "Automatic insertion is turned off. Use Copy when you are ready." : "There is no result to insert.",
+      !value.trim()
+        ? "There is no result to insert."
+        : kind === "prompt"
+          ? "Prompt ready. Use Paste here or Copy."
+          : "Automatic insertion is turned off. Use Copy when you are ready.",
     );
   }
   return shortcutAutoInsertOperations.run(id, async () => {
@@ -2184,8 +2323,10 @@ ipcMain.handle("paste:auto-insert-shortcut-result", async (event, sessionId: unk
   });
 });
 ipcMain.handle("paste:copy-text", (_event, text) => {
-  if (e2eTestHooks()) return;
-  return paste.copyText(assertString(text, "text"));
+  const value = assertString(text, "text");
+  const hooks = e2eTestHooks();
+  if (hooks?.mockCopyText) return hooks.mockCopyText(value);
+  return paste.copyText(value);
 });
 ipcMain.handle("paste:foreground-app", () => {
   const hooks = e2eTestHooks();
@@ -2203,20 +2344,26 @@ ipcMain.handle(
     _event,
     enabled: boolean,
     mode: "hold" | "toggle",
-    accelerator: string,
+    presetId: unknown,
     rewriteAccelerator: string,
   ) => {
     if (typeof enabled !== "boolean") throw new Error("The hold-to-talk setting is invalid.");
     if (mode !== "hold" && mode !== "toggle") throw new Error("The shortcut mode is invalid.");
-    if (typeof accelerator !== "string" || accelerator.length > 64) {
-      throw new Error("The shortcut binding is invalid.");
-    }
+    const preset = getVoiceShortcutPresetById(presetId);
     if (typeof rewriteAccelerator !== "string" || rewriteAccelerator.length > 64) {
       throw new Error("The selection rewrite shortcut is invalid.");
     }
     holdToTalkEnabled = enabled;
     shortcutMode = mode;
-    await shortcuts.configure(holdToTalkEnabled, shortcutMode, accelerator, rewriteAccelerator);
+    voiceShortcutPresetId = preset.id;
+    updateTrayMenu();
+    await configureVoiceShortcutHook(
+      shortcuts,
+      holdToTalkEnabled,
+      shortcutMode,
+      preset.id,
+      rewriteAccelerator,
+    );
   },
 );
 ipcMain.handle(
@@ -2438,6 +2585,11 @@ ipcMain.handle(
 );
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
+  try {
+    await installBundledEnvironment(process.resourcesPath, app.getPath("userData"));
+  } catch {
+    console.error("[config] bundled_environment_install_failed");
+  }
   app.setAppLogsPath();
   screen.on("display-metrics-changed", () => {
     clampCurrentMainWindowBounds();
@@ -2568,6 +2720,9 @@ app.whenReady().then(async () => {
     Object.defineProperty(globalThis, "__voxlyE2E", {
       configurable: true,
       value: {
+        getUserDataPath() {
+          return app.getPath("userData");
+        },
         googleStatus: {
           connected: false,
           reconnectNeeded: false,
@@ -2581,6 +2736,7 @@ app.whenReady().then(async () => {
         selectionText: "A mocked selected sentence for rewrite.",
         gmailDraftShouldFail: false,
         pasteCalls: [],
+        copiedTexts: [],
         gmailDraftCalls: [],
         openedExternalUrls: [],
         calendarEvents: [],
@@ -2636,6 +2792,12 @@ app.whenReady().then(async () => {
         getPasteCalls() {
           return [...this.pasteCalls];
         },
+        mockCopyText(text: string) {
+          this.copiedTexts.push(text);
+        },
+        getCopiedTexts() {
+          return [...this.copiedTexts];
+        },
         getGmailDraftCallCount() {
           return this.gmailDraftCalls.length;
         },
@@ -2648,8 +2810,14 @@ app.whenReady().then(async () => {
           }).__voxlyE2EGmailCalls;
           return [...(calls ?? [])];
         },
+        minimizeMainWindow() {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+        },
+        isMainWindowMinimized() {
+          return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimized());
+        },
         async startShortcutSession() {
-          await shortcuts.configure(true, "hold", "Control+Alt+F9");
+          await configureVoiceShortcutHook(shortcuts, true, "hold", "ctrl-alt");
           shortcuts["beginSession"]("voice");
         },
         stopShortcutSession() {
@@ -2680,6 +2848,17 @@ app.whenReady().then(async () => {
         },
         getAudioCaptureCount() {
           return audioCaptureRegistry.size;
+        },
+        getTrayStatus() {
+          return {
+            creationAttempted: trayCreationAttempted,
+            created: tray !== null,
+            error: trayCreationError,
+            iconPath: appIconPath,
+            iconIsEmpty: trayIconIsEmpty,
+            tooltip: tray ? "Voxly" : null,
+            menuLabels: [...trayMenuLabels],
+          };
         },
         getOverlayStatus() {
           const bounds = shortcutOverlayWindow && !shortcutOverlayWindow.isDestroyed()
@@ -2720,8 +2899,8 @@ app.whenReady().then(async () => {
     }
     callback(null);
   });
-  await createMainWindowFromSavedBounds();
   createTray();
+  await createMainWindowFromSavedBounds();
   void ensureShortcutOverlay().catch((error: unknown) => {
     console.error("Could not prewarm the shortcut overlay.", error);
   });
@@ -2738,13 +2917,15 @@ app.whenReady().then(async () => {
       enabled: meetingDetectionEnabled,
       watchedApps: meetingDetectionWatchedApps,
     });
-    const shortcutAccelerator = preferences?.shortcutAccelerator ?? "Control+Shift";
+    voiceShortcutPresetId = normalizeVoiceShortcutPreset(preferences?.shortcutAccelerator);
     const rewriteShortcutAccelerator = preferences?.rewriteShortcutAccelerator ?? "";
+    updateTrayMenu();
     if (preferences?.holdToTalkEnabled || rewriteShortcutAccelerator) {
-      void shortcuts.configure(
+      void configureVoiceShortcutHook(
+        shortcuts,
         holdToTalkEnabled,
         shortcutMode,
-        shortcutAccelerator,
+        voiceShortcutPresetId,
         rewriteShortcutAccelerator,
       ).catch((error: unknown) => {
         console.error("Could not enable the saved hold-to-talk shortcut.", error);

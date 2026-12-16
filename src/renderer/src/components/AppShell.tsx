@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   AudioLines,
   BookOpen,
@@ -22,6 +22,8 @@ import {
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useApp } from "../state/AppContext";
 import { ToastViewport } from "./ToastProvider";
+import { getVoiceShortcutPreset } from "../../../shared/voiceShortcuts";
+import { BackButton } from "./AppNavigation";
 
 const primaryNavigation = [
   { to: "/", label: "Home", icon: LayoutDashboard },
@@ -107,10 +109,10 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <span className="sidebar-theme-label">{isDark ? "Dark mode" : "Light mode"}</span>
           <span className={`sidebar-theme-track${isDark ? " on" : ""}`} aria-hidden="true"><i /></span>
         </button>
-        <div className="sidebar-shortcut-hint" aria-label="Voice shortcut" title={`Voice shortcut: ${state.preferences.shortcutAccelerator.replace("Control", "Ctrl")}`}>
+        <div className="sidebar-shortcut-hint" aria-label="Voice shortcut" title={`Voice shortcut: ${getVoiceShortcutPreset(state.preferences.shortcutAccelerator).label}`}>
           <Command size={14} aria-hidden="true" />
           <span className="sidebar-shortcut-label">Voice shortcut</span>
-          <kbd>{state.preferences.shortcutAccelerator.replace("Control", "Ctrl")}</kbd>
+          <kbd>{getVoiceShortcutPreset(state.preferences.shortcutAccelerator).label}</kbd>
         </div>
         <div className="sidebar-plan" title="Explore Voxly Plus">
           <span className="plan-icon"><CreditCard size={16} aria-hidden="true" /></span>
@@ -150,6 +152,10 @@ function AppHeader({ onMenu }: { onMenu: () => void }) {
   const title = location.pathname.startsWith("/meetings/")
     ? "Meeting details"
     : titles[location.pathname] ?? "Workspace";
+  const isMeetingDetail = location.pathname.startsWith("/meetings/");
+  const isGuideDetail = location.pathname.startsWith("/tutorials/");
+  const isConversations = location.pathname === "/conversations";
+  const isHome = location.pathname === "/";
   const [shellError, setShellError] = useState<string | null>(null);
 
   async function openWidget() {
@@ -175,6 +181,11 @@ function AppHeader({ onMenu }: { onMenu: () => void }) {
   return (
     <header className="app-header">
       <button className="mobile-menu icon-button" onClick={onMenu} aria-label="Open navigation"><Menu size={19} /></button>
+      {isConversations || isHome
+        ? null
+        : isMeetingDetail || isGuideDetail
+          ? <BackButton fallback={isMeetingDetail ? "/meetings" : "/tutorials"} forceVisible />
+          : <BackButton />}
       <div className="header-title" aria-live="polite">{title}</div>
       <button className="command-button" onClick={showSpotlight}><Command size={15} /><span>Quick capture</span><kbd>Ctrl K</kbd></button>
       <div className="header-divider" />
@@ -192,6 +203,20 @@ export function AppShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const pendingCapture = useRef(false);
+  const previousLocation = useRef<{ key: string; pathname: string } | null>(null);
+  const scrollPositions = useRef(new Map<string, number>());
+
+  useLayoutEffect(() => {
+    const scrollRegion = document.querySelector<HTMLElement>(".page-scroll");
+    const previous = previousLocation.current;
+    if (scrollRegion && previous) {
+      scrollPositions.current.set(previous.key, scrollRegion.scrollTop);
+    }
+    if (scrollRegion) {
+      scrollRegion.scrollTop = scrollPositions.current.get(location.key) ?? 0;
+    }
+    previousLocation.current = { key: location.key, pathname: location.pathname };
+  }, [location.key, location.pathname]);
 
   useEffect(() => {
     const unsubscribe = window.voxly.onDictationRequested(() => {
@@ -255,6 +280,30 @@ export function AppShell({ children }: { children: ReactNode }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  useEffect(() => {
+    function onEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (mobileNavOpen) {
+        event.preventDefault();
+        setMobileNavOpen(false);
+        return;
+      }
+      const backdrop = document.querySelector<HTMLElement>(".modal-backdrop");
+      if (!backdrop) return;
+      const closeButton = backdrop.querySelector<HTMLButtonElement>(
+        'button[aria-label*="Close"], button[aria-label*="Cancel"]',
+      );
+      const safeAction = closeButton ?? [...backdrop.querySelectorAll<HTMLButtonElement>("button")]
+        .find((button) => /^(cancel|not now|close|dismiss)$/i.test(button.textContent?.trim() ?? ""));
+      if (safeAction) {
+        event.preventDefault();
+        safeAction.click();
+      }
+    }
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [mobileNavOpen]);
 
   return (
     <div className="app-frame">

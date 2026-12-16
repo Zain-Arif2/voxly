@@ -32,7 +32,7 @@ Copy-Item .env.example .env
 npm run dev
 ```
 
-The development app reads `.env` from the project directory. A packaged app reads configuration only from `.env` in its user-data directory; it never loads configuration from the installation directory. See [`.env.example`](./.env.example) for supported settings.
+The development app reads `.env` from the project directory. A packaged build can carry `resources/bundled.env`; on first launch, Voxly copies it into the user-data directory only when that directory has no `.env` yet. The app then reads configuration only from the user-data `.env`, never from the installation directory. See [`.env.example`](./.env.example) for supported settings.
 
 ## Scripts
 
@@ -45,6 +45,10 @@ The development app reads `.env` from the project directory. A packaged app read
 | `npm run test:e2e` | Run mocked Electron end-to-end tests |
 | `npm run dist:dir` | Build an unpacked Windows x64 app in `release/win-unpacked` |
 | `npm run dist` | Build the Windows x64 NSIS installer in `release` |
+
+## Private installer warning
+
+When a local `.env` (or `DEMO_ENV_PATH`) exists, `npm run dist` copies it byte-for-byte into the installer as `resources/bundled.env`. On first launch, Voxly copies it to the user-data `.env` only if no user file already exists. This installer contains private credentials: never upload it to GitHub Releases or any public location, and rotate the keys after testing. Without a local environment file, the build proceeds without bundled configuration.
 
 ## Privacy and security
 
